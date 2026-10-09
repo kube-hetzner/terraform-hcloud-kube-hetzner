@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Upgrade Notes
 
-- Existing redundant NAT pairs replay readiness and reconciliation because the rendered cloud-init hash changes. Reconciliation restarts keepalived, and the two routers can restart concurrently during a normal apply; review a saved populated-state plan and use a controlled one-router-at-a-time maintenance window when upgrading redundant NAT pairs (Refs #2282).
+- **Traefik default chart security refresh**: The reviewed default Traefik chart updates from `41.0.1` (Proxy `v3.7.5`) to `41.7.0` (Proxy `v3.7.14`). Explicit chart/image pins and custom Helm image values are unchanged and should be reviewed separately. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing/Gateway setups. This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement.
+- **Traefik v40+ `service.spec.type` schema**: Traefik chart v40+ uses `service.spec.type`; custom `traefik_values` or `traefik_merge_values` must use the chart-native path, while earlier chart pins still use `service.type` (#2296, #2319).
+- **Redundant NAT pairs**: Existing redundant NAT pairs replay readiness and reconciliation because the rendered cloud-init hash changes. Reconciliation restarts keepalived, and both routers can restart concurrently during a normal apply; review a saved populated-state plan and use a controlled one-router-at-a-time maintenance window when upgrading redundant NAT pairs (Refs #2282).
+
+### 🔒 Security
+
+- Updated the default Traefik Helm chart from `41.0.1` to `41.7.0` (Traefik Proxy `v3.7.14`), incorporating upstream security fixes from [`v3.7.13`](https://github.com/traefik/traefik/releases/tag/v3.7.13) and [`v3.7.14`](https://github.com/traefik/traefik/releases/tag/v3.7.14) while preserving explicit user chart/image pins and the empty `traefik_image_tag` default.
 
 ### 🐛 Bug Fixes
+
+- Selected Traefik's `service.spec.type` values path for chart v40+ (and `latest`/`*`) while preserving `service.type` for earlier pins (#2296, #2319; thanks @loxy and @acschm1d).
 
 - With `kubernetes_config_updates_use_kured_sentinel = true`, config updates now touch the kured sentinel on the host (`/var/run/reboot-required` by default) instead of the path inside the kured pod, so kured sees it and reboots the node (#2321, #2322; thanks @nikolaszimmermann).
 - Fixed planning failures ("Inconsistent conditional result types") when mixing `count`-based and `nodes`-map-based agent or control-plane nodepools (#2312, #2313, #2314; thanks @raphaelhohmann and @knuurr).
