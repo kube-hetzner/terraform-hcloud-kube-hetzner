@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- Existing redundant NAT pairs replay readiness and reconciliation because the rendered cloud-init hash changes. Reconciliation restarts keepalived, and the two routers can restart concurrently during a normal apply; review a saved populated-state plan and use a controlled one-router-at-a-time maintenance window when upgrading redundant NAT pairs (Refs #2282).
+
 ### 🐛 Bug Fixes
 
 - With `kubernetes_config_updates_use_kured_sentinel = true`, config updates now touch the kured sentinel on the host (`/var/run/reboot-required` by default) instead of the path inside the kured pod, so kured sees it and reboots the node (#2321, #2322; thanks @nikolaszimmermann).
@@ -14,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Omit `HCLOUD_FIREWALL` for private-only Cluster Autoscaler nodes, including NAT-router configurations; public autoscaler nodes retain the configured firewall (#2318; thanks @acschm1d).
 - The post-install readiness gate now accepts a rolled-out DaemonSet when a managed ingress controller runs with `kind: DaemonSet` and no Deployment of that name exists, instead of timing out after 600 seconds (#2304, #2308; thanks @mshestalyuk, @sarankumar1325, and @pschiffe).
 - Cap the inferred Cilium base MTU at the smallest declared `extra_robot_nodes[].mtu`, including when Robot CCM is disabled. Cloud-only defaults and explicit Helm overrides are unchanged. Manually joined nodes still require an explicit underlay budget, and existing pods need controlled recreation to pick up changed MTUs; see [Cilium MTU diagnostics](docs/cilium-upgrades.md#use-the-smallest-underlay) (Refs #2286; thanks @ChrisKretschmer).
+- Wait for the two-router alias handoff's asynchronous actions, retain terminal responses received at the deadline, reject mismatched/malformed action and alias readback responses, and bound further observation requests (Refs #2282; thanks @clemlesne).
 
 ## [3.2.1] - 2026-09-09
 
