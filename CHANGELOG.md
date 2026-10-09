@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- RKE2 v1.36+ server configuration now explicitly disables distribution-bundled ingress so it cannot compete with KH's selected controller. Existing v1.36+ configurations may require a managed server-config rollout; inspect the saved plan and use the serial upgrade procedure in [the upgrade guide](docs/upgrades.md). The older pinned default remains unchanged. Explicit custom server-config overrides are not rewritten.
+
 ### 🚀 New Features
 
 - Accept the `v1.37` channel for K3s and RKE2 without changing defaults (#2294; thanks @steache).
@@ -47,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clarified Longhorn agent retirement and in-place resize limits in `docs/operations.md` and `docs/llms.md` (Refs #2299; thanks @clemlesne).
 - Expanded Cilium smallest-underlay MTU documentation for manually joined Robot/vSwitch nodes in `docs/cilium-upgrades.md` (Refs #2286; thanks @ChrisKretschmer).
+
+### 🐛 Bug Fixes
+
+- Suppress RKE2 v1.36+ bundled ingress in both first-server bootstrap and managed control-plane configuration, including when KH uses another controller or none (#2294).
 
 ## [3.2.1] - 2026-09-09
 
