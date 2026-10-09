@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 🚀 New Features
 
 - Accept the `v1.37` channel for K3s and RKE2 without changing defaults (#2294; thanks @steache).
-- Add `ssh_use_private_network` to route Terraform SSH/provisioning connections over the Hetzner private network (node private IPs) instead of public IPs, for runners that can reach the private network directly (in-cluster CI, VPN, WireGuard peers). Default is off; no resource recreation or behavior change for existing clusters (#2297; thanks @krisztiansala).
+- Add `ssh_use_private_network` to prefer Hetzner private-network IPs for Terraform SSH/provisioning from runners with private-network access. Default is off. API endpoints, Kubernetes advertise addresses, and control-plane config/SAN inputs keep their existing selection; opting in can replace the SSH kubeconfig-fetch resource when its host changes (not Cloud-server destruction) (#2297; thanks @krisztiansala).
 
 ### 🐛 Bug Fixes
 
