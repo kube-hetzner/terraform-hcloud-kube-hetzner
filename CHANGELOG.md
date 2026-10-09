@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed planning failures ("Inconsistent conditional result types") when mixing `count`-based and `nodes`-map-based agent or control-plane nodepools (#2312, #2313, #2314; thanks @raphaelhohmann and @knuurr).
 - Omit `HCLOUD_FIREWALL` for private-only Cluster Autoscaler nodes, including NAT-router configurations; public autoscaler nodes retain the configured firewall (#2318; thanks @acschm1d).
 - The post-install readiness gate now accepts a rolled-out DaemonSet when a managed ingress controller runs with `kind: DaemonSet` and no Deployment of that name exists, instead of timing out after 600 seconds (#2304, #2308; thanks @mshestalyuk, @sarankumar1325, and @pschiffe).
+- Cap the inferred Cilium base MTU at the smallest declared `extra_robot_nodes[].mtu`, including when Robot CCM is disabled. Cloud-only defaults and explicit Helm overrides are unchanged. Manually joined nodes still require an explicit underlay budget, and existing pods need controlled recreation to pick up changed MTUs; see [Cilium MTU diagnostics](docs/cilium-upgrades.md#use-the-smallest-underlay) (Refs #2286; thanks @ChrisKretschmer).
 
 ## [3.2.1] - 2026-09-09
 
