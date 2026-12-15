@@ -272,7 +272,17 @@ def init_fixture() -> bool:
         print("PASS init: terraform init -backend=false completed")
         return True
     output = combined_output(result).strip()
-    if not _USE_DIRECT_REGISTRY and "no available releases match" in output:
+    normalized = " ".join(output.split())
+    if "does not match configured version constraint" in normalized or "terraform init -upgrade" in normalized:
+        result = run(["terraform", "init", "-backend=false", "-upgrade", "-input=false"])
+        if result.returncode == 0:
+            print("PASS init: terraform init -backend=false -upgrade completed")
+            return True
+        output = combined_output(result).strip()
+        normalized = " ".join(output.split())
+    if not _USE_DIRECT_REGISTRY and (
+        "no available releases match" in normalized or "is no longer available" in normalized
+    ):
         _USE_DIRECT_REGISTRY = True
         result = run(["terraform", "init", "-backend=false", "-upgrade", "-input=false"])
         if result.returncode == 0:

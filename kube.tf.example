@@ -391,7 +391,7 @@ module "kube-hetzner" {
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
 
-      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Protect every server in this agent nodepool from accidental deletion (default: false).
       # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
       # delete_protection = true
 
@@ -430,7 +430,7 @@ module "kube-hetzner" {
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
 
-      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Protect every server in this agent nodepool from accidental deletion (default: false).
       # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
       # delete_protection = true
     },
@@ -480,10 +480,6 @@ module "kube-hetzner" {
 
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
-
-      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
-      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
-      # delete_protection = true
     },
     # Egress nodepool useful to route egress traffic using Hetzner Floating IPs (https://docs.hetzner.com/cloud/floating-ips)
     # used with Cilium's Egress Gateway feature https://docs.cilium.io/en/stable/gettingstarted/egress-gateway/

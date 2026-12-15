@@ -135,7 +135,10 @@ def check_helm(chart: Path, values: str, modern: bool, root: Path,
             services = [doc for doc in documents if isinstance(doc, dict) and doc.get("kind") == "Service"]
             assert len(services) == 1 and services[0]["spec"]["type"] == "LoadBalancer", services
         else:
-            assert "service" in (result.stdout + result.stderr).lower(), result.stdout + result.stderr
+            combined = (result.stdout + result.stderr).lower()
+            assert "service" in combined and (
+                "schema" in combined or "additional properties" in combined or "values don't meet" in combined
+            ), result.stdout + result.stderr
     print(f"PASS {chart.name}: Helm schema, unique keys, LB/ClusterIP/NodePort semantics")
 
 
