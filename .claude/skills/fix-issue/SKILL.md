@@ -264,7 +264,7 @@ performs the manual closure check. Never use closing keywords for safeguards,
 diagnostic improvements or partial fixes to an unresolved runtime issue.
 
 1. Create PR referencing the issue
-2. Complete independent review and action automated Codex findings using `review-pr`
+2. Complete independent review and action automated code review findings (Codex, Copilot, etc.) using `review-pr`
 3. Verify merge and the issue's actual resolution before closing with an explanation
 
 ## End-to-End Issue Ownership
@@ -324,5 +324,4 @@ issue or PR instead of posting near-duplicate progress and completion notes.
 - **On routine bot PRs**: merge or close without social comments. Leave one
   concise technical note only when a non-obvious decision must be recorded for
   human maintainers.
-- Plain warm language. No corporate boilerplate. One paragraph is usually
-  enough.
+- Plain warm language. No corporate boilerplate or overly legalistic walls of text — be genuinely appreciative, clear, and honest about what is fixed and what remains. One or two short paragraphs is usually enough.

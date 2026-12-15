@@ -160,7 +160,7 @@ vulnerabilities, malicious patterns, hidden scope, and unexplained complexity.
 
 ## Step 5: Backward Compatibility
 
-**CRITICAL: Any PR that causes resource recreation is a MAJOR release.**
+**CRITICAL: Any PR that causes unexpected destruction or replacement of protected cloud infrastructure is a MAJOR release.**
 
 ### Breaking Change Indicators
 
@@ -171,6 +171,30 @@ vulnerabilities, malicious patterns, hidden scope, and unexplained complexity.
 - Changes resource keys (causes recreation)
 - Removes outputs
 - Modifies provider requirements
+
+### Protected Infrastructure vs Operational `terraform_data` Replays
+
+Distinguish two completely different plan actions when reviewing existing-cluster plans:
+
+1. **Protected cloud infrastructure and state-bearing resources (HARD STOP → MAJOR release):**
+   `hcloud_server`, `hcloud_network`, `hcloud_network_subnet`, `hcloud_server_network`,
+   `hcloud_network_route`, `hcloud_load_balancer`, `hcloud_load_balancer_network`,
+   `hcloud_volume`, `hcloud_volume_attachment`, `hcloud_primary_ip`, `hcloud_floating_ip`,
+   `hcloud_placement_group`, `hcloud_firewall`, `hcloud_rdns`, `hcloud_ssh_key`,
+   `random_password`, `random_string`, and `tls_private_key`.
+   Any unexpected `delete` or `replace` on these resources is a **STOP condition** and
+   requires a MAJOR release with explicit migration guidance (or redesign).
+2. **Operational `terraform_data` reconciliation resources (AUDITED REPLAY — allowed in PATCH/MINOR):**
+   Resources whose sole purpose is re-running an idempotent provisioner or manifest
+   reconciliation when desired configuration changes (for example `terraform_data.kustomization`,
+   `terraform_data.rke2_kustomization`, `terraform_data.post_install_readiness`,
+   `terraform_data.configure_autoscaler`, `terraform_data.*_config`,
+   `terraform_data.nat_router_reconcile`, or `terraform_data.ingress_lb_destroy_cleanup`).
+   A planned `replace` on these is **not** automatically a MAJOR breaking change, provided:
+   - zero protected cloud infrastructure resources are destroyed or replaced,
+   - the replayed script/manifest is verified idempotent and preserves live Service/LB/node identities,
+   - triggers are scoped so unrelated topologies are not disrupted unnecessarily, and
+   - any expected replay or service restart is documented clearly in `CHANGELOG.md` Upgrade Notes.
 
 ### Test for Breaking Changes
 
@@ -186,7 +210,7 @@ terraform init -upgrade
 terraform plan
 ```
 
-**If `terraform plan` shows ANY resource destruction → MAJOR release required**
+**If `terraform plan` shows ANY unexpected destruction/replacement of protected cloud infrastructure → MAJOR release required**
 
 For v2 -> v3 or production in-place upgrade reviews, use the operator contract
 in `MIGRATION.md`: save the plan, inspect `terraform show -json`, and require
@@ -201,7 +225,8 @@ stop condition, not a warning.
 - [ ] No variable removals
 - [ ] No default changes that affect behavior
 - [ ] No resource naming changes
-- [ ] `terraform plan` shows no destruction
+- [ ] `terraform plan` shows zero destruction/replacement of protected cloud infrastructure
+- [ ] Any operational `terraform_data` replay is audited for idempotency, blast radius, and documented in Upgrade Notes
 - [ ] Existing deployments unaffected
 
 ## Step 6: Code Quality
@@ -250,13 +275,22 @@ context, run the relevant local tests and plans, and obtain an independent
 review from a separate capable reviewer. This gate is mandatory for every PR.
 Reviewer output is not evidence until verified against code and runtime behavior.
 
-### Automated Codex Reviews (MANDATORY)
+### Automated Code Reviews (MANDATORY — Codex, Copilot, etc.)
 
-For every original and integration PR, read automated Codex review summaries,
-inline comments (including outdated ones), and review threads before acceptance.
-Use `gh pr view <num> --comments`, the paginated `pulls/<num>/reviews` and
-`pulls/<num>/comments` API endpoints, and review-thread state as needed; a review
-summary or green CI alone does not establish that there are no findings.
+For every original and integration PR, read ALL automated review summaries
+(Codex, GitHub Copilot Code Review, and any other bots), inline comments
+(including outdated ones), and review threads before acceptance. Use working
+GitHub CLI commands (note that `gh pr view --json` does not expose `reviewThreads`;
+use the REST endpoints or GraphQL):
+
+```bash
+REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+gh pr view <num> --repo "$REPO" --comments
+gh api --paginate "repos/$REPO/pulls/<num>/reviews"
+gh api --paginate "repos/$REPO/pulls/<num>/comments"
+```
+
+A review summary or green CI alone does not establish that there are no findings.
 
 Investigate every finding against the current code. Fix valid findings, rerun
 affected checks, and reply with the concrete correction. For a false positive
@@ -473,7 +507,7 @@ Agent reviews, candidate status, test progress, and integration bookkeeping stay
 - **Dependabot and other routine bot PRs**: merge or close silently. Add a concise technical comment only when human maintainers need a non-obvious decision recorded; never post social thanks or release-status updates to a bot.
 - **Idempotency gate**: inspect existing maintainer comments before posting. If a final disposition is already present and still accurate, do not post another. Update our existing status/disposition comment when it needs correction rather than adding a similar second message.
 
-Tone matters: thank human contributors by handle, describe maintainer fixes as building on their work, and be candid about the actual GitHub state. Contributors are volunteers; the message should read as if written specifically to that person.
+Tone matters: be genuinely warm, kind, and human. Thank human contributors by handle, appreciate their specific effort and root-cause work, describe maintainer adjustments as building on their work, and be candid about the actual GitHub state without robotic boilerplate or cold legalistic phrasing. Contributors are volunteers; every message should read as if written personally to that contributor.
 
 ## Never Push Unreviewed Integrations Directly to Master
 

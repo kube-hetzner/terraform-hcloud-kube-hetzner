@@ -166,6 +166,32 @@ Tailscale registry paths plus the single-Gateway-controller guard. Set
 `SMOKE_HCLOUD_EXTERNAL_NETWORK_ID` if no existing HCloud Network is available
 for the external-network Tailscale plan smoke.
 
+## Step 6.8: Run Local CI Parity Checks
+
+Run the same tokenless render, contract, Packer, shell, and generated-site checks
+executed by `.github/workflows/lint_pr.yaml` before pushing a PR:
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+python3 scripts/render_harness.py
+python3 scripts/contract_negative_tests.py
+python3 scripts/tests/test_kubernetes_channels.py --cli terraform
+python3 scripts/tests/test_migration_network_plan.py
+python3 scripts/tests/test_cilium_intake.py
+python3 scripts/tests/test_image_download.py
+python3 scripts/tests/test_haproxy_proxy_protocol.py
+packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
+packer validate -syntax-only packer-template/hcloud-leapmicro-snapshots.pkr.hcl
+packer validate -syntax-only packer-template/hcloud-microos-snapshots.pkr.hcl
+shellcheck --severity=warning packer-template/scripts/*.sh scripts/*.sh scripts/tests/*.sh
+python3 scripts/sync_docs_site.py --check
+scripts/tests/test_generated_site_contract.sh
+scripts/tests/test_release_workflow_contract.sh
+```
+
+Run the remaining `scripts/tests/test_*.sh` fixtures whenever Packer templates,
+installers, cleanup/destroy scripts, release scripts, or skills change.
+
 ## Step 7: Initialize Test Environment
 
 ```bash
@@ -193,18 +219,30 @@ terraform plan
 
 | Output | Meaning | Action |
 |--------|---------|--------|
-| `will be destroyed` | Resource recreation | **STOP** - Breaking change |
-| `must be replaced` | Resource recreation | **STOP** - Breaking change |
-| `forces replacement` | Resource recreation | **STOP** - Breaking change |
+| `will be destroyed` (protected infra) | Protected cloud infrastructure deletion | **STOP** - Breaking change |
+| `must be replaced` (protected infra) | Protected cloud infrastructure recreation | **STOP** - Breaking change |
+| `forces replacement` (protected infra) | Protected cloud infrastructure recreation | **STOP** - Breaking change |
+| `must be replaced` (`terraform_data`) | Operational reconciliation replay | Audit idempotency, blast radius, and Upgrade Notes |
 | Unexpected changes | Side effects | Investigate before proceeding |
 
 ### Breaking Change = MAJOR Release
 
-If `terraform plan` shows ANY resource destruction on existing infrastructure:
-1. **STOP** - This is NOT backward compatible
-2. The change requires a MAJOR version bump
-3. Migration guide is required
-4. Consider alternative approaches first
+Distinguish protected cloud infrastructure from operational `terraform_data`
+reconciliation resources:
+
+- **Protected infrastructure** (`hcloud_server`, `hcloud_network`,
+  `hcloud_network_subnet`, `hcloud_server_network`, `hcloud_network_route`,
+  `hcloud_load_balancer`, `hcloud_load_balancer_network`, `hcloud_volume`,
+  `hcloud_volume_attachment`, `hcloud_primary_ip`, `hcloud_floating_ip`,
+  `hcloud_placement_group`, `hcloud_firewall`, `hcloud_rdns`, `hcloud_ssh_key`,
+  `random_password`, `random_string`, `tls_private_key`): ANY unexpected
+  destruction or replacement is a **STOP condition** requiring a MAJOR version
+  bump and migration guide (or redesign).
+- **Operational `terraform_data` triggers** (e.g. `kustomization`,
+  `post_install_readiness`, `configure_autoscaler`, `*_config`,
+  `nat_router_reconcile`): Replacing these to re-run an idempotent manifest or
+  script reconciliation is allowed in PATCH/MINOR releases once verified
+  idempotent, blast-radius checked, and noted in `CHANGELOG.md` Upgrade Notes.
 
 ### Empty-State Upgrade Gotcha
 

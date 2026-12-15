@@ -348,7 +348,7 @@ Build a baseline on latest tag, then upgrade to the current release-candidate co
 
 ```bash
 LATEST_TAG="$(git -C /Volumes/MysticalTech/Code/kube-hetzner tag --list 'v*' --sort=-v:refname | head -n1)"
-TAG_TREE="/tmp/kube-hetzner-${LATEST_TAG}"
+TAG_TREE="/Volumes/MysticalTech/Code/kube-hetzner-${LATEST_TAG}"
 git -C /Volumes/MysticalTech/Code/kube-hetzner worktree add --detach "$TAG_TREE" "$LATEST_TAG"
 ```
 
@@ -376,14 +376,15 @@ git -C /Volumes/MysticalTech/Code/kube-hetzner worktree remove "$TAG_TREE"
 
 ## Step 9: Finalize
 
-If requested to push the current release-candidate branch:
+Stage only the intended files (never `git add -A`, which can sweep untracked local artifacts) and merge through a pull request against protected `master`:
 
 ```bash
 cd /Volumes/MysticalTech/Code/kube-hetzner
 git status --short
-git add -A
+git add <specific-files>
 git commit -m "fix: stabilize v3 matrix and upgrade loops"
-git push origin "$(git branch --show-current)"
+git push -u origin "$(git branch --show-current)"
+gh pr create --base master --head "$(git branch --show-current)" --fill
 ```
 
 ## Abort/Cleanup Shortcut
