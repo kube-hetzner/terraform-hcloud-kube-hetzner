@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `kubernetes_config_updates_use_kured_sentinel = true`, config updates now touch the kured sentinel on the host (`/var/run/reboot-required` by default) instead of the path inside the kured pod, so kured sees it and reboots the node (#2321, #2322; thanks @nikolaszimmermann).
 - Fixed planning failures ("Inconsistent conditional result types") when mixing `count`-based and `nodes`-map-based agent or control-plane nodepools (#2312, #2313, #2314; thanks @raphaelhohmann and @knuurr).
 - Omit `HCLOUD_FIREWALL` for private-only Cluster Autoscaler nodes, including NAT-router configurations; public autoscaler nodes retain the configured firewall (#2318; thanks @acschm1d).
+- The post-install readiness gate now accepts a rolled-out DaemonSet when a managed ingress controller runs with `kind: DaemonSet` and no Deployment of that name exists, instead of timing out after 600 seconds (#2304, #2308; thanks @mshestalyuk, @sarankumar1325, and @pschiffe).
 
 ## [3.2.1] - 2026-09-09
 
