@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🚀 New Features
+
+- Accept the `v1.37` channel for K3s and RKE2 without changing defaults (#2294; thanks @steache).
+
 ## [3.2.2] - 2026-12-15
 
 ### ⚠️ Upgrade Notes
