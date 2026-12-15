@@ -1125,22 +1125,30 @@ EOT
     testing = "v1.18.2-rc3+k3s1"
     "v1.33" = "v1.33.13+k3s2"
     "v1.36" = "v1.36.3+k3s1"
-    "v1.37" = "v1.37.0+k3s1"
+    "v1.37" = "v1.37.3+k3s1"
   }
   rke2_channel_release_manifest = {
     stable  = "v1.35.7+rke2r1"
     latest  = "v1.36.3+rke2r1"
     testing = "v1.18.9-beta22+rke2"
     "v1.36" = "v1.36.3+rke2r1"
-    "v1.37" = "v1.37.0+rke2r1"
+    "v1.37" = "v1.37.3+rke2r1"
   }
 
   # Digests were captured from the official GitHub release assets/checksum
   # files and are independent of the immutable installer script pins.
   k3s_release_sha256_manifest = {
+    "v1.37.3+k3s1" = tomap({
+      amd64 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
+      arm64 = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84"
+    })
     "v1.37.0+k3s1" = tomap({
       amd64 = "39eed8f53f277497dfc2542f66eab0ed68a94dfc598946dbebfb50366916c7a2"
       arm64 = "9bc2c128a597bf7c10ee45df844f2838251ba53806f7673d7fea24a6cb1b6a99"
+    })
+    "v1.36.7+k3s1" = tomap({
+      amd64 = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+      arm64 = "07c1f431b6fb6a809092a530fe3050215592b6a853f1918b8273dcfc9406b21b"
     })
     "v1.36.3+k3s1" = tomap({
       amd64 = "2f98a9f8fe5782479ee2d54e70a1b10a7f6fd4cae8d38ed3098452dc6eed76b5"
@@ -1156,9 +1164,17 @@ EOT
     })
   }
   rke2_release_sha256_manifest = {
+    "v1.37.3+rke2r1" = tomap({
+      amd64 = "500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51"
+      arm64 = "35d46007bdcffe84a8ecfacce02cf15a133e91a594951168065c248fbe7ed460"
+    })
     "v1.37.0+rke2r1" = tomap({
       amd64 = "57eed94ca59e1245234ad1f97d84a29a31c0b02a59760af3b7d4338c40d5b513"
       arm64 = "fe98d738ee2b052674cd59ac6f28ffb3c28bf9e9cfdb025cf6ae1e03971ffd10"
+    })
+    "v1.36.7+rke2r1" = tomap({
+      amd64 = "0248a218604ad73efc65fe76563abc80e4dde4283164a3e20d2af5a78b363bbf"
+      arm64 = "ff73f9f7fa84632aa6875c4917222901ff58b3270b6ffba8361a3dc48594c44d"
     })
     "v1.32.5+rke2r1" = tomap({
       amd64 = "ea3d90462a9fcc3825ebff121e3654af657f3cbfae783c403594216a299a5c8f"
