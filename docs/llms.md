@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.2.1"
+  # version = "3.2.2"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.2.1"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.2.2"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.2.1"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.2.2"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -399,7 +399,7 @@ The subsequent sections on `control_plane_nodepools` and `agent_nodepools` are e
     * **Adding/Removing Nodepools:** You can safely add new nodepool definitions to the *end* of the list or remove nodepool definitions from the *end* of the list. This is due to how the module allocates subnets (FILO - First In, Last Out, or rather, sequentially). Modifying nodepools in the middle of the list can cause existing nodepools to be re-evaluated for their subnet, potentially leading to disruption.
     * **Changing `count`:**
       * **Increasing:** Generally safe. New nodes will be provisioned.
-      * **Decreasing (to > 0):** Terraform will select nodes to remove. Ensure workloads are drained from these nodes (`kubectl drain`) before applying, to prevent data loss or service interruption.
+      * **Decreasing (to > 0):** Terraform removes the highest indices in a count-based pool. Identify those exact nodes from the plan and drain their workloads before applying. Draining alone does not preserve local-disk data or evacuate every Longhorn replica; follow [Longhorn agent retirement](operations.md#resizing-or-retiring-longhorn-agents) before allowing server or managed volume deletion.
       * **Decreasing to `0`:** The nodepool becomes effectively dormant. Its subnet remains. Before doing this, *all nodes in that pool must be drained and cordoned*.
     * **Renaming:** A nodepool can be renamed *only if its `count` is 0*. Otherwise, Terraform will see it as destroying the old and creating a new one.
     * **Removing from List:** Do not remove a nodepool definition from the list if it still has active nodes or if you intend to use it again. Set its `count` to 0 first.
@@ -581,8 +581,8 @@ The example shows three control plane nodepools, each with one node, in differen
       * If `enable_longhorn = true` (a global module setting), this attribute can be added to an agent nodepool definition.
       * **Purpose:** Instructs the module to create a Hetzner Cloud Volume of the specified size (in GB, e.g., `20` for 20GB) for *each node* in this pool. Longhorn will then be configured to use these dedicated Hetzner Volumes for its storage replicas instead of using the node's local disk.
       * **Trade-offs:**
-        * **Hetzner Volumes:** Network-attached, potentially slower than local NVMe/SSD storage on the node, but can be larger, are independently manageable, and might be cheaper for bulk storage. Good for less I/O-intensive workloads or where data persistence independent of the node's lifecycle is paramount.
-        * **Node Local Storage (if `longhorn_volume_size` is not set or 0):** Longhorn uses a directory on the node's filesystem. Faster I/O, but storage is tied to the node's disk.
+        * **Hetzner Volumes:** Network-attached and potentially slower than local NVMe/SSD storage, but can be larger. The module owns these volumes under each agent key: retiring that key also plans deletion of its volume. This is not storage lifecycle independence. Server and volume delete protection are separate safeguards; see [Longhorn agent retirement](operations.md#resizing-or-retiring-longhorn-agents).
+        * **Node Local Storage (if `longhorn_volume_size` is omitted):** Longhorn uses a directory on the node's filesystem. Faster I/O, but storage is tied to the node's disk and is lost with server deletion. Current validation requires an explicit size to be between 10 and 10240 GB; do not use `0` to switch an existing dedicated disk to local storage.
       * **Recommendation:** The comment wisely suggests local storage for databases (high I/O) and Hetzner Volumes for backups or less critical storage.
       * **Autoscaler Boundary:** Longhorn volumes are intentionally limited to static agent/control-plane nodepools. Autoscaled volume self-provisioning would require a write-capable Hetzner token in node user-data and detached volumes would be orphaned on scale-down.
     * **`floating_ip` (Boolean, Optional, specific to egress nodepool example):**
@@ -1302,14 +1302,14 @@ Excellent! Let's continue our meticulous dissection.
   * **Reference:** The Traefik static configuration CLI reference is the definitive source.
 
 ```terraform
-  # By default traefik image tag is an empty string which uses latest image tag.
+  # Empty uses the selected chart's appVersion, not a floating latest image.
   # The default is "".
-  # traefik_image_tag = "v3.0.0-beta5"
+  # traefik_image_tag = ""
 ```
 
 * **`traefik_image_tag` (String, Optional, specific to `ingress_controller = "traefik"`):**
-  * **Default:** `""` (empty string), which usually means the Traefik Helm chart will use its default version tag (often the latest stable release).
-  * **Purpose:** Allows you to pin the Traefik Proxy container image to a specific version tag (e.g., `"v2.10.5"`, `"v3.0.0"`).
+  * **Default:** `""` (empty string), which uses the selected chart's `appVersion`. The reviewed chart default `41.7.0` uses `v3.7.14`, including the [current upstream security fixes](https://github.com/traefik/traefik/releases/tag/v3.7.14).
+  * **Purpose:** Allows you to pin the Traefik Proxy container image independently of the chart. Explicit chart/image pins and custom Helm `image.tag`/`image.digest` values are preserved, so those operators must review their effective image separately; changing the module default does not secure a pinned vulnerable image.
   * **Benefit:** Ensures version stability and allows controlled upgrades of Traefik.
 
 ```terraform
@@ -2737,16 +2737,18 @@ image:
   * Recommended when you only need to override a subset of values, such as specific image tags.
 
 ```terraform
-  # If you want to use a specific Traefik helm chart version, set it below; otherwise, leave them as-is for the latest versions.
+  # Unset uses the reviewed module default. Explicit pins are preserved.
   # See https://github.com/traefik/traefik-helm-chart/releases for the available versions.
-  # traefik_version = ""
+  # traefik_version = "41.7.0"
 ```
 
 * **`traefik_version` (String, Optional, specific to `ingress_controller = "traefik"`):**
   * **Purpose:** Allows pinning the Traefik *Helm chart version* itself, distinct from `traefik_image_tag` which pins the container image version. Helm chart versions can change structure, available values, etc., independently of the application image version.
+  * **Upgrade:** Chart `41.7.0` is the first major-41 release using Traefik `v3.7.14`; `v3.7.13` still has subsequently disclosed vulnerabilities. Review the chart's [CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and the [application migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing, Gateway/Ingress-NGINX names and route precedence. A default chart change replays addon orchestration/readiness; review the saved populated-state plan before rollout. Custom values remain chart-native and are not translated.
 
 ```terraform
   # Traefik, all Traefik helm values can be found at https://github.com/traefik/traefik-helm-chart/blob/master/traefik/values.yaml
+  # For charts before v40, use service.type instead of service.spec.type.
   # The following is an example, please note that the current indentation inside the EOT is important.
   /*   traefik_values = <<-EOT
 deployment:
@@ -2754,7 +2756,8 @@ deployment:
 additionalArguments: [] # Can add global static config args here too
 service:
   enabled: true
-  type: LoadBalancer # Ensure service is of type LoadBalancer
+  spec:
+    type: LoadBalancer # Ensure service is of type LoadBalancer
   annotations: # Annotations for the Hetzner Load Balancer
     "load-balancer.hetzner.cloud/name": "k3s" # Name for the LB in Hetzner console
     "load-balancer.hetzner.cloud/use-private-ip": "true" # LB uses private IP to connect to nodes

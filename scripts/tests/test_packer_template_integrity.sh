@@ -20,8 +20,8 @@ fail() {
   exit 1
 }
 
-grep -Fq 'required_version = "= 1.16.0"' "$template" \
-  || fail "Packer 1.16.0 is not required exactly"
+grep -Fq 'required_version = ">= 1.16.0, < 2.0.0"' "$template" \
+  || fail "Packer >= 1.16.0, < 2.0.0 constraint is missing"
 grep -Fq 'version = "= 1.7.2"' "$template" \
   || fail "hcloud plugin 1.7.2 is not required exactly"
 

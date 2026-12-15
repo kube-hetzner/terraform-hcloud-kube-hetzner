@@ -86,7 +86,7 @@ cat > "$fake_packer" <<'EOF'
 set -euo pipefail
 case "${1:-}" in
   version)
-    printf 'Packer v1.16.0\n'
+    printf '%s\n' "${FAKE_PACKER_VERSION-Packer v1.16.0}"
     ;;
   plugins)
     case "${2:-}" in
@@ -104,7 +104,12 @@ case "${1:-}" in
 esac
 EOF
 chmod +x "$fake_packer"
-verify_packer_version "$fake_packer"
+for valid_version in "Packer v1.16.0" "Packer v1.16.2" "Packer v1.17.0"; do
+  FAKE_PACKER_VERSION="$valid_version" verify_packer_version "$fake_packer"
+done
+for invalid_version in "Packer v1.15.9" "Packer v2.0.0" "Packer v1.16.0-beta1" "Packer v01.16.0" "Packer dev" ""; do
+  expect_failure "invalid-packer-version-${invalid_version//[^a-zA-Z0-9]/_}" env FAKE_PACKER_VERSION="$invalid_version" bash -c 'source "$1" && verify_packer_version "$2"' _ "$installer" "$fake_packer"
+done
 
 explicit_log="$temp_dir/explicit-plugin-path.log"
 PACKER_PLUGIN_PATH="$temp_dir/explicit-plugins" PACKER_TEST_LOG="$explicit_log" \

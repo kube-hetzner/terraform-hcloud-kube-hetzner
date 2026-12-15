@@ -327,6 +327,16 @@ locals {
     scope == "primary"
   ])
 
+  validation_tailscale_has_external_networks = (
+    var.node_transport_mode == "tailscale" &&
+    !(local.validation_static_agents_all_primary_by_scope && local.validation_autoscalers_all_primary_by_scope)
+  )
+
+  validation_multi_network_hcloud_split_enabled = (
+    var.multinetwork_mode == "cilium_public_overlay" ||
+    local.validation_tailscale_has_external_networks
+  )
+
   validation_referenced_network_ids = distinct(concat(
     [0],
     var.extra_network_ids,
@@ -334,6 +344,9 @@ locals {
     local.validation_external_autoscaler_network_ids
   ))
 
+  # max-nodes-total limits the autoscaler's Kubernetes snapshot, not attached
+  # cloud servers. Unregistered static/failed nodes can still hold attachments,
+  # so retain each pool's max_nodes when checking the hard Network limit.
   validation_network_attachment_count_by_network = {
     for network_id in local.validation_referenced_network_ids :
     network_id => (
@@ -378,7 +391,7 @@ locals {
       ) + (
       network_id == 0 && var.enable_control_plane_load_balancer ? 1 : 0
       ) + (
-      network_id == 0 && !local.validation_has_external_load_balancer && var.multinetwork_mode != "cilium_public_overlay" && var.node_transport_mode != "tailscale" ? 1 : 0
+      network_id == 0 && !local.validation_has_external_load_balancer && !local.validation_multi_network_hcloud_split_enabled ? 1 : 0
     )
   }
 

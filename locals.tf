@@ -279,6 +279,7 @@ EOT
   # k3s endpoint used for agent registration, respects control_plane_endpoint override
   multinetwork_overlay_enabled        = var.multinetwork_mode == "cilium_public_overlay"
   cross_network_transport_enabled     = local.multinetwork_overlay_enabled || local.node_transport_tailscale_enabled
+  multi_network_hcloud_split_enabled  = local.multinetwork_overlay_enabled || local.validation_tailscale_has_external_networks
   multinetwork_transport_ipv4_enabled = contains(["ipv4", "dualstack"], var.multinetwork_transport_ip_family)
   multinetwork_transport_ipv6_enabled = contains(["ipv6", "dualstack"], var.multinetwork_transport_ip_family)
   public_endpoint_ipv4_candidate      = !local.multinetwork_overlay_enabled || local.multinetwork_transport_ipv4_enabled
@@ -296,7 +297,8 @@ EOT
   gateway_api_standard_crds_resources = local.gateway_api_crds_enabled ? ["gateway-api-standard-crds.yaml"] : []
   cilium_routing_mode_effective       = local.cross_network_transport_enabled ? "tunnel" : var.cilium_routing_mode
   cilium_wireguard_effective          = local.multinetwork_overlay_enabled || var.enable_cni_wireguard_encryption
-  cilium_mtu_effective                = local.node_transport_tailscale_enabled ? var.tailscale_node_transport.kubernetes.cni_mtu : (local.multinetwork_overlay_enabled ? var.multinetwork_cilium_mtu : (local.use_robot_ccm ? 1350 : 1450))
+  cilium_mtu_base                     = local.node_transport_tailscale_enabled ? var.tailscale_node_transport.kubernetes.cni_mtu : (local.multinetwork_overlay_enabled ? var.multinetwork_cilium_mtu : (local.use_robot_ccm ? 1350 : 1450))
+  cilium_mtu_effective                = var.cni_plugin == "cilium" ? min(local.cilium_mtu_base, [for node in var.extra_robot_nodes : node.mtu]...) : local.cilium_mtu_base
 
   control_plane_endpoint_host = var.control_plane_endpoint != null ? one(compact(regexall("^(?:https?://)?(?:.*@)?(?:\\[([a-fA-F0-9:]+)\\]|([^:/?#]+))", var.control_plane_endpoint)[0])) : null
   control_plane_private_host  = var.enable_control_plane_load_balancer ? hcloud_load_balancer_network.control_plane.*.ip[0] : module.control_planes[keys(module.control_planes)[0]].private_ipv4_address
@@ -330,7 +332,7 @@ EOT
     hetzner_csi    = "2.21.2"
     kured          = "1.23.0"
     calico         = "v3.32.1"
-    traefik        = "41.0.1"
+    traefik        = "41.7.0"
     nginx          = "4.15.1"
     haproxy        = "1.52.1"
     longhorn       = "v1.12.0"
@@ -376,6 +378,9 @@ EOT
   csi_driver_smb_version = local.addon_version_inputs.csi_driver_smb == "latest" ? "*" : coalesce(local.addon_version_inputs.csi_driver_smb, local.addon_default_versions.csi_driver_smb)
   cert_manager_version   = local.addon_version_inputs.cert_manager == "latest" ? "*" : coalesce(local.addon_version_inputs.cert_manager, local.addon_default_versions.cert_manager)
   rancher_version        = local.addon_version_inputs.rancher == "latest" ? "*" : coalesce(local.addon_version_inputs.rancher, local.addon_default_versions.rancher)
+
+  # Charts before v40 use service.type. Newer charts and floating versions use service.spec.type.
+  traefik_service_type_in_spec = try(tonumber(split(".", trimprefix(local.traefik_version, "v"))[0]) >= 40, true)
 
   kured_manifest_body                     = var.enable_kured ? data.http.kured_manifest[0].response_body : ""
   system_upgrade_controller_manifest_body = var.enable_system_upgrade_controller ? data.http.system_upgrade_controller_manifest[0].response_body : ""
@@ -2486,7 +2491,7 @@ wait_deployment() {
   while true; do
     now="$(date +%s)"
     if [ "$now" -ge "$deadline" ]; then
-      echo "Timed out waiting for deployment/$name to become available in namespace $ns"
+      echo "Timed out waiting for deployment/$name (or daemonset/$name) to become available in namespace $ns"
       return 1
     fi
 
@@ -2498,6 +2503,17 @@ wait_deployment() {
         request_seconds="$(request_timeout_before_deadline)" || continue
         if $KUBECTL --request-timeout="$${request_seconds}s" -n "$ns" wait --for=condition=Available --timeout="$${request_seconds}s" "deployment/$name"; then
           return 0
+        fi
+      else
+        # Ingress controllers can run as a DaemonSet (for example
+        # controller.kind=DaemonSet), in which case no Deployment exists.
+        request_seconds="$(request_timeout_before_deadline)" || continue
+        if $KUBECTL --request-timeout="$${request_seconds}s" -n "$ns" get "daemonset/$name" >/dev/null 2>&1; then
+          echo "Waiting for daemonset/$name in namespace $ns"
+          request_seconds="$(request_timeout_before_deadline)" || continue
+          if $KUBECTL --request-timeout="$${request_seconds}s" -n "$ns" rollout status --timeout="$${request_seconds}s" "daemonset/$name"; then
+            return 0
+          fi
         fi
       fi
     fi
@@ -2539,7 +2555,7 @@ ${local.post_install_readiness_wait_deployment_commands}
 ${local.post_install_readiness_wait_helm_job_commands_300}
 EOT
 
-  hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.cross_network_transport_enabled
+  hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.multi_network_hcloud_split_enabled
   hetzner_ccm_route_cluster_cidr       = local.cluster_ipv4_cidr_effective != null ? local.cluster_ipv4_cidr_effective : ""
   hetzner_ccm_instances_address_family = local.cluster_has_ipv6 ? (local.cluster_has_ipv4 ? "dualstack" : "ipv6") : "ipv4"
 
@@ -3107,7 +3123,7 @@ controller:
 %{else}
       "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-      "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+      "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
       "load-balancer.hetzner.cloud/disable-private-ingress": "true"
       "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
       "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"
@@ -3149,7 +3165,7 @@ env:
   HCLOUD_LOAD_BALANCERS_LOCATION:
     value: "${var.load_balancer_location}"
   HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP:
-    value: "${!local.cross_network_transport_enabled}"
+    value: "${!local.multi_network_hcloud_split_enabled}"
   HCLOUD_LOAD_BALANCERS_ENABLED:
     value: "${!local.using_klipper_lb}"
   HCLOUD_LOAD_BALANCERS_DISABLE_PRIVATE_INGRESS:
@@ -3224,7 +3240,7 @@ controller:
 %{else}
       "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-      "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+      "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
       "load-balancer.hetzner.cloud/disable-private-ingress": "true"
       "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
       "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"
@@ -3265,7 +3281,12 @@ deployment:
   replicas: ${local.ingress_replica_count}
 service:
   enabled: true
+%{if local.traefik_service_type_in_spec~}
+  spec:
+    type: LoadBalancer
+%{else~}
   type: LoadBalancer
+%{endif~}
 %{if !local.using_klipper_lb}
   annotations:
 %{if local.combine_load_balancers_effective}
@@ -3273,7 +3294,7 @@ service:
 %{else}
     "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-    "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+    "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
     "load-balancer.hetzner.cloud/disable-private-ingress": "true"
     "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
     "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"
@@ -3435,6 +3456,9 @@ kured_options = merge({
   "reboot-sentinel" : "/sentinel/reboot-required"
 }, var.kured_options)
 kured_reboot_sentinel = lookup(local.kured_options, "reboot-sentinel", "/sentinel/reboot-required")
+# The kured DaemonSet mounts the host /var/run at /sentinel, so node-side
+# scripts must write the host path of the sentinel.
+kured_reboot_sentinel_host = startswith(local.kured_reboot_sentinel, "/sentinel/") ? "/var/run/${trimprefix(local.kured_reboot_sentinel, "/sentinel/")}" : local.kured_reboot_sentinel
 
 k3s_registries_update_script = <<EOF
 DATE=`date +%Y-%m-%d_%H-%M-%S`
@@ -3566,7 +3590,7 @@ ${local.secrets_encryption_install_script}
 restart_or_signal_update() {
   SERVICE_NAME="$1"
   if ${var.kubernetes_config_updates_use_kured_sentinel}; then
-    SENTINEL="${local.kured_reboot_sentinel}"
+    SENTINEL="${local.kured_reboot_sentinel_host}"
     mkdir -p "$(dirname "$SENTINEL")"
     touch "$SENTINEL"
     echo "Triggered Kured reboot sentinel at $SENTINEL instead of restarting $SERVICE_NAME"
@@ -3755,7 +3779,7 @@ ${local.secrets_encryption_install_script}
 restart_or_signal_update() {
   SERVICE_NAME="$1"
   if ${var.kubernetes_config_updates_use_kured_sentinel}; then
-    SENTINEL="${local.kured_reboot_sentinel}"
+    SENTINEL="${local.kured_reboot_sentinel_host}"
     mkdir -p "$(dirname "$SENTINEL")"
     touch "$SENTINEL"
     echo "Triggered Kured reboot sentinel at $SENTINEL instead of restarting $SERVICE_NAME"

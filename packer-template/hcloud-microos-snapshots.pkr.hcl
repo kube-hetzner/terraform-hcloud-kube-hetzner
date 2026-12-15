@@ -2,7 +2,7 @@
  * Creates a MicroOS snapshot for Kube-Hetzner
  */
 packer {
-  required_version = "= 1.16.0"
+  required_version = ">= 1.16.0, < 2.0.0"
 
   required_plugins {
     hcloud = {
@@ -255,8 +255,8 @@ locals {
   # MicroOS publishes rolling aliases. The signed sidecars authenticate the
   # publisher; these separately reviewed exact-byte pins prevent silent alias
   # movement. A publisher refresh therefore fails closed until explicitly reviewed.
-  opensuse_microos_reviewed_x86_sha256          = "5a6fb33ed982d2b0b79878660790fe2537412e9a3769a7cfcbcca3d23010e353"
-  opensuse_microos_reviewed_arm_sha256          = "1b57c173579b4b42c7cd0b093e5e6876b3b530883d64cd68a98589bd3aaefa27"
+  opensuse_microos_reviewed_x86_sha256          = "4ee238d544a1fb40e106270fc1b9121c59b15da0c0b03af340cba64012068e25"
+  opensuse_microos_reviewed_arm_sha256          = "e9e9b17b45cd1b128502799b8a2594cc87d97e9f66dd6f8722150e3e5332feb1"
   opensuse_microos_x86_expected_sha256_computed = local.opensuse_microos_x86_is_custom ? lower(var.opensuse_microos_x86_expected_sha256) : var.opensuse_microos_x86_expected_sha256 != "" ? lower(var.opensuse_microos_x86_expected_sha256) : local.opensuse_microos_reviewed_x86_sha256
   opensuse_microos_arm_expected_sha256_computed = local.opensuse_microos_arm_is_custom ? lower(var.opensuse_microos_arm_expected_sha256) : var.opensuse_microos_arm_expected_sha256 != "" ? lower(var.opensuse_microos_arm_expected_sha256) : local.opensuse_microos_reviewed_arm_sha256
 

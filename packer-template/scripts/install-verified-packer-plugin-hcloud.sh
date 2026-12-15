@@ -5,7 +5,9 @@ set -euo pipefail
 readonly plugin_version=1.7.2
 readonly plugin_api_version=x5.0
 readonly plugin_source=github.com/hetznercloud/hcloud
-readonly required_packer_version=1.16.0
+readonly min_packer_major=1
+readonly min_packer_minor=16
+readonly min_packer_patch=0
 readonly expected_plugin_description='{"version":"1.7.2","sdk_version":"0.6.6","api_version":"x5.0","builders":["-packer-default-plugin-name-"],"post_processors":[],"provisioners":[],"datasources":[],"protocol_version":"v2"}'
 hcloud_plugin_state_directory=""
 
@@ -95,12 +97,19 @@ verify_plugin_metadata() {
 
 verify_packer_version() {
   local packer_command="$1"
-  local version_line
+  local version_line major minor patch
   command -v "$packer_command" >/dev/null 2>&1 || fail "Packer is required"
   version_line="$("$packer_command" version 2>/dev/null | sed -n '1p')" \
     || fail "unable to determine the installed Packer version"
-  [[ "$version_line" == "Packer v$required_packer_version" ]] \
-    || fail "Packer $required_packer_version is required; found '${version_line:-unknown}'"
+  if [[ "$version_line" =~ ^Packer\ v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    patch="${BASH_REMATCH[3]}"
+    if (( major == min_packer_major && (minor > min_packer_minor || (minor == min_packer_minor && patch >= min_packer_patch)) )); then
+      return 0
+    fi
+  fi
+  fail "Packer >= ${min_packer_major}.${min_packer_minor}.${min_packer_patch} (< 2.0.0) is required; found '${version_line:-unknown}'"
 }
 
 install_plugin() {

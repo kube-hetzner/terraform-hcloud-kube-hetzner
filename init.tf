@@ -21,7 +21,7 @@ resource "hcloud_load_balancer" "cluster" {
 }
 
 resource "hcloud_load_balancer_network" "cluster" {
-  count = local.has_external_load_balancer || local.cross_network_transport_enabled ? 0 : 1
+  count = local.has_external_load_balancer || local.multi_network_hcloud_split_enabled ? 0 : 1
 
   load_balancer_id = hcloud_load_balancer.cluster.*.id[0]
   # Use the last usable IP in the subnet. If control-plane LB is also enabled
@@ -69,7 +69,7 @@ resource "hcloud_load_balancer_target" "cluster" {
       })"
     ]
   ))
-  use_private_ip = !local.cross_network_transport_enabled
+  use_private_ip = !local.multi_network_hcloud_split_enabled
 }
 
 locals {

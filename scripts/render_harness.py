@@ -883,6 +883,94 @@ done
     )
 
 
+def assert_kured_sentinel_host_path_contract(scratch: TerraformScratch) -> None:
+    """Config updates must touch the host path that the kured pod mounts at /sentinel."""
+
+    label = "Kured sentinel host path"
+    locals_source = LOCALS_TF.read_text(encoding="utf-8")
+    if locals_source.count('SENTINEL="${local.kured_reboot_sentinel_host}"') != 2:
+        fail(label, "k3s and RKE2 config update scripts must both use the host sentinel path")
+    match = re.search(r"^\s*kured_reboot_sentinel_host\s*=\s*(.+)$", locals_source, re.MULTILINE)
+    if not match:
+        fail(label, "kured_reboot_sentinel_host local not found")
+    cases = (
+        ("/sentinel/reboot-required", "/var/run/reboot-required"),
+        ("/sentinel/custom/reboot", "/var/run/custom/reboot"),
+        ("/run/custom-reboot-required", "/run/custom-reboot-required"),
+    )
+    for sentinel, expected in cases:
+        expression = match.group(1).replace("local.kured_reboot_sentinel", hcl_string(sentinel))
+        actual = json.loads(json.loads(scratch.console(f"jsonencode({expression})")))
+        if actual != expected:
+            fail(label, f"{sentinel!r} mapped to {actual!r}, expected {expected!r}")
+
+    print_pass(label, "pod sentinel paths under /sentinel map to the host /var/run mount")
+
+
+def assert_tailscale_single_network_ccm_contract(scratch: TerraformScratch) -> None:
+    """Single-network Tailscale clusters must keep CCM networking and private LB targets enabled."""
+
+    label = "Tailscale single-network CCM/LB contract"
+    locals_source = LOCALS_TF.read_text(encoding="utf-8")
+    init_source = (REPO_ROOT / "init.tf").read_text(encoding="utf-8")
+    val_source = (REPO_ROOT / "validation-locals.tf").read_text(encoding="utf-8")
+
+    expected_locals = (
+        "multi_network_hcloud_split_enabled  = local.multinetwork_overlay_enabled || local.validation_tailscale_has_external_networks",
+        "hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.multi_network_hcloud_split_enabled",
+    )
+    for needle in expected_locals:
+        if normalize_hcl(needle) not in normalize_hcl(locals_source):
+            fail(label, f"locals.tf missing expected contract: {needle}")
+    if normalize_hcl("count = local.has_external_load_balancer || local.multi_network_hcloud_split_enabled ? 0 : 1") not in normalize_hcl(init_source):
+        fail(label, "init.tf hcloud_load_balancer_network must attach for single-network Tailscale clusters")
+    if normalize_hcl("use_private_ip = !local.multi_network_hcloud_split_enabled") not in normalize_hcl(init_source):
+        fail(label, "init.tf hcloud_load_balancer_target must use private IPs for single-network Tailscale clusters")
+    if "validation_tailscale_has_external_networks" not in val_source:
+        fail(label, "validation-locals.tf must compute validation_tailscale_has_external_networks")
+
+    ccm_tpl = scratch.write_template("hetzner_ccm_tailscale", extract_heredoc("hetzner_ccm_values_default"))
+    traefik_tpl = scratch.write_template("traefik_tailscale", extract_heredoc("traefik_values_default"))
+
+    # Single-network Tailscale: cross_network_transport_enabled=true, split=false, ccm_networking=true
+    single_override = (
+        "merge(local.render_vars, { local = merge(local.render_vars.local, {"
+        " cross_network_transport_enabled = true,"
+        " multi_network_hcloud_split_enabled = false,"
+        " hetzner_ccm_networking_enabled = true"
+        " }) })"
+    )
+    single_ccm = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(ccm_tpl)}, {single_override})))")))
+    if single_ccm["networking"]["enabled"] is not True:
+        fail(label, f"single-network Tailscale CCM networking must be enabled, got {single_ccm['networking']!r}")
+    if single_ccm["env"]["HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP"]["value"] != "true":
+        fail(label, "single-network Tailscale CCM must set HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP=true")
+    if single_ccm["env"].get("HCLOUD_NETWORK_ROUTES_ENABLED", {}).get("value") != "false":
+        fail(label, "single-network Tailscale CCM must keep HCLOUD_NETWORK_ROUTES_ENABLED=false")
+    single_traefik = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(traefik_tpl)}, {single_override})))")))
+    if single_traefik["service"]["annotations"]["load-balancer.hetzner.cloud/use-private-ip"] != "true":
+        fail(label, "single-network Tailscale Traefik must set load-balancer.hetzner.cloud/use-private-ip=true")
+
+    # Multinetwork Tailscale: cross_network_transport_enabled=true, split=true, ccm_networking=false
+    multi_override = (
+        "merge(local.render_vars, { local = merge(local.render_vars.local, {"
+        " cross_network_transport_enabled = true,"
+        " multi_network_hcloud_split_enabled = true,"
+        " hetzner_ccm_networking_enabled = false"
+        " }) })"
+    )
+    multi_ccm = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(ccm_tpl)}, {multi_override})))")))
+    if multi_ccm["networking"]["enabled"] is not False:
+        fail(label, f"multinetwork Tailscale CCM networking must stay disabled, got {multi_ccm['networking']!r}")
+    if multi_ccm["env"]["HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP"]["value"] != "false":
+        fail(label, "multinetwork Tailscale CCM must keep HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP=false")
+    multi_traefik = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(traefik_tpl)}, {multi_override})))")))
+    if multi_traefik["service"]["annotations"]["load-balancer.hetzner.cloud/use-private-ip"] != "false":
+        fail(label, "multinetwork Tailscale Traefik must keep load-balancer.hetzner.cloud/use-private-ip=false")
+
+    print_pass(label, "single-network Tailscale keeps CCM networking and private LB targets; multinetwork stays split")
+
+
 def assert_opensuse_ssh_cloudinit_contract() -> None:
     """Protect the openSUSE SSH/PAM fix from regressing silently."""
 
@@ -1166,6 +1254,7 @@ def base_render_vars() -> dict[str, Any]:
         "control_plane_nodes": {"0-0-cp": {"name": "cp"}},
         "control_plane_service_name": "k3s",
         "cross_network_transport_enabled": False,
+        "multi_network_hcloud_split_enabled": False,
         "gateway_api_crds_enabled": True,
         "hetzner_ccm_instances_address_family": "ipv4",
         "hetzner_ccm_networking_enabled": True,
@@ -1178,7 +1267,7 @@ def base_render_vars() -> dict[str, Any]:
         "ingress_replica_count": 2,
         "kubernetes_distribution": "k3s",
         "kubectl_cli": "kubectl",
-        "kured_reboot_sentinel": "/sentinel/reboot-required",
+        "kured_reboot_sentinel_host": "/var/run/reboot-required",
         "load_balancer_name": "render-harness-nginx",
         "multinetwork_overlay_enabled": False,
         "multinetwork_transport_ipv4_enabled": False,
@@ -1187,6 +1276,7 @@ def base_render_vars() -> dict[str, Any]:
         "secrets_encryption_config_file": "/tmp/kh-render-harness-encryption.yaml",
         "secrets_encryption_install_script": rendered_encryption_install_script,
         "secrets_encryption_staging_file": "/tmp/kh-render-harness-encryption-stage.yaml",
+        "traefik_service_type_in_spec": True,
         "post_install_readiness_wait_deployment_commands": "true",
         "post_install_readiness_wait_helm_job_commands_300": "true",
         "post_install_readiness_wait_helm_job_commands_900": "true",
@@ -1543,6 +1633,81 @@ esac
         print_pass(
             "post-install readiness deployment retry simulation",
             "a deployment replaced between get and wait is retried against the fixed deadline",
+        )
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def run_post_install_readiness_daemonset_simulation(script: str) -> None:
+    temp_dir = Path(tempfile.mkdtemp(prefix="kh-render-readiness-daemonset-"))
+    try:
+        fake_bin = temp_dir / "bin"
+        fake_bin.mkdir()
+        kubectl_log = temp_dir / "kubectl.log"
+
+        (fake_bin / "kubectl").write_text(
+            """#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "${KH_FAKE_KUBECTL_LOG:?}"
+case "$*" in
+  "--request-timeout=30s get ns nginx")
+    exit 0
+    ;;
+  "--request-timeout=30s -n nginx get deployment/nginx-ingress-nginx-controller")
+    echo 'Error from server (NotFound): deployments.apps "nginx-ingress-nginx-controller" not found' >&2
+    exit 1
+    ;;
+  "--request-timeout=30s -n nginx get daemonset/nginx-ingress-nginx-controller")
+    exit 0
+    ;;
+  "--request-timeout=30s -n nginx rollout status --timeout=30s daemonset/nginx-ingress-nginx-controller")
+    exit 0
+    ;;
+  *)
+    echo "unexpected kubectl invocation: $*" >&2
+    exit 97
+    ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        (fake_bin / "date").write_text("#!/bin/sh\necho 100\n", encoding="utf-8")
+        (fake_bin / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        for path in fake_bin.iterdir():
+            path.chmod(0o755)
+
+        simulation_script = script.replace("__KUBECTL__", "kubectl")
+        simulation_script += "\nwait_deployment nginx nginx-ingress-nginx-controller 30\n"
+        env = os.environ.copy()
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+        env["KH_FAKE_KUBECTL_LOG"] = str(kubectl_log)
+        result = subprocess.run(
+            ["bash", "-e"],
+            input=simulation_script,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        if result.returncode != 0:
+            fail(
+                "post-install readiness daemonset simulation",
+                strip_ansi((result.stdout + "\n" + result.stderr).strip()) or "simulation failed",
+            )
+        expected_calls = (
+            "--request-timeout=30s get ns nginx\n"
+            "--request-timeout=30s -n nginx get deployment/nginx-ingress-nginx-controller\n"
+            "--request-timeout=30s -n nginx get daemonset/nginx-ingress-nginx-controller\n"
+            "--request-timeout=30s -n nginx rollout status --timeout=30s daemonset/nginx-ingress-nginx-controller\n"
+        )
+        if kubectl_log.read_text(encoding="utf-8") != expected_calls:
+            fail(
+                "post-install readiness daemonset simulation",
+                f"unexpected kubectl calls: {kubectl_log.read_text(encoding='utf-8')!r}",
+            )
+        print_pass(
+            "post-install readiness daemonset simulation",
+            "an ingress controller deployed as a DaemonSet satisfies the readiness gate",
         )
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -2678,6 +2843,54 @@ def run_autoscaler_manifest_checks(scratch: TerraformScratch) -> None:
         fail("autoscaler extra args", f"decoded extra args tail was {command[-2:]!r}")
     print_pass("autoscaler extra args", "YAML-sensitive extra args decode as exact command list items")
 
+    # Evaluate the caller's expressions so NAT overrides use production code.
+    source = (REPO_ROOT / "autoscaler-agents.tf").read_text(encoding="utf-8")
+    public_flags = {}
+    for name in ("enable_ipv4", "enable_ipv6"):
+        matches = re.findall(rf"^\s*{name}\s*=\s*(.+)$", source, re.MULTILINE)
+        if len(matches) != 1:
+            fail("autoscaler firewall", f"expected one {name} assignment")
+        public_flags[name] = matches[0]
+    flags = ", ".join(f"{name} = {expression}" for name, expression in public_flags.items())
+
+    for nat in (False, True):
+        for ipv4 in (False, True):
+            for ipv6 in (False, True):
+                label = f"autoscaler firewall (ipv4={ipv4}, ipv6={ipv6}, nat={nat})"
+                (scratch.root / "autoscaler_network.tf.json").write_text(json.dumps({
+                    "variable": {
+                        "autoscaler_enable_public_ipv4": {"default": ipv4},
+                        "autoscaler_enable_public_ipv6": {"default": ipv6},
+                    },
+                    "locals": {"use_nat_router": nat},
+                }), encoding="utf-8")
+                encoded = scratch.console(
+                    'jsonencode([for document in split("\\n---\\n", templatefile('
+                    f'{hcl_string(path)}, merge(local.autoscaler_manifest_vars, {{{flags}}}))) '
+                    ': yamldecode(document)])'
+                )
+                documents = json.loads(json.loads(encoded))
+                deployment = next(doc for doc in documents if doc["kind"] == "Deployment")
+                entries = deployment["spec"]["template"]["spec"]["containers"][0]["env"]
+                env = {entry["name"]: entry.get("value") for entry in entries}
+                if len(env) != len(entries):
+                    fail(label, "duplicate environment variable names")
+                effective_ipv4, effective_ipv6 = ipv4 and not nat, ipv6 and not nat
+                expected = {
+                    "HCLOUD_PUBLIC_IPV4": str(effective_ipv4).lower(),
+                    "HCLOUD_PUBLIC_IPV6": str(effective_ipv6).lower(),
+                    "HCLOUD_NETWORK": render_vars["ipv4_subnet_id"],
+                }
+                for name, value in expected.items():
+                    if env.get(name) != value:
+                        fail(label, f"expected {name}={value!r}, got {env.get(name)!r}")
+                if effective_ipv4 or effective_ipv6:
+                    if env.get("HCLOUD_FIREWALL") != render_vars["firewall_id"]:
+                        fail(label, "public nodes must retain the configured firewall")
+                elif "HCLOUD_FIREWALL" in env:
+                    fail(label, "private-only nodes must omit HCLOUD_FIREWALL")
+                print_pass(label, "effective public flags and firewall match")
+
 
 def run_kubeconfig_checks(scratch: TerraformScratch) -> None:
     cert_blob = "ZGVmYXVsdAdefaultXYZ"
@@ -2853,6 +3066,8 @@ def main() -> int:
         assert_calico_kustomization_contract()
         assert_secrets_encryption_lifecycle_contract()
         assert_config_update_bootstrap_contract(scratch)
+        assert_kured_sentinel_host_path_contract(scratch)
+        assert_tailscale_single_network_ccm_contract(scratch)
         assert_opensuse_ssh_cloudinit_contract()
         assert_baked_selinux_package_contract()
         assert_kubernetes_artifact_architecture_contract()
@@ -2866,6 +3081,7 @@ def main() -> int:
         )
         run_post_install_readiness_deployment_retry_simulation(post_install_readiness_script)
         run_post_install_readiness_deadline_simulation(post_install_readiness_script)
+        run_post_install_readiness_daemonset_simulation(post_install_readiness_script)
         run_cloudinit_checks(scratch)
         assert_health_checker_first_boot_contract()
         assert_static_os_update_service_ordering_contract()
