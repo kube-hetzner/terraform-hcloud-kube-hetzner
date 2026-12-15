@@ -40,7 +40,7 @@ A highly optimized, easy-to-operate Kubernetes cluster powered by k3s or RKE2 on
 
 ## Quick Start
 
-1. Install [OpenTofu](https://opentofu.org/docs/intro/install/) or [Terraform](https://developer.hashicorp.com/terraform/install), [Packer 1.16.0](https://releases.hashicorp.com/packer/1.16.0/), [kubectl](https://kubernetes.io/docs/tasks/tools/), and [hcloud](https://github.com/hetznercloud/cli). With Homebrew, install the other tools in one command:
+1. Install [OpenTofu](https://opentofu.org/docs/intro/install/) or [Terraform](https://developer.hashicorp.com/terraform/install), [Packer >= 1.16.0](https://releases.hashicorp.com/packer/), [kubectl](https://kubernetes.io/docs/tasks/tools/), and [hcloud](https://github.com/hetznercloud/cli). With Homebrew, install the other tools in one command:
 
    ```sh
    brew install opentofu kubectl hcloud

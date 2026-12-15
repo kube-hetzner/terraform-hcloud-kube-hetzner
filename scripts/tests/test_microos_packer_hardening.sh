@@ -19,7 +19,7 @@ require_text() {
   grep -Fq "$text" "$template" || fail "$message"
 }
 
-require_text 'required_version = "= 1.16.0"' 'Packer must be pinned exactly'
+require_text 'required_version = ">= 1.16.0, < 2.0.0"' 'Packer must require >= 1.16.0, < 2.0.0'
 require_text 'version = "= 1.7.2"' 'hcloud plugin must be pinned exactly'
 require_text 'filebase64("${path.root}/keys/opensuse-project-signing-key.asc")' 'vendored openSUSE key is not embedded'
 require_text 'filebase64("${path.root}/keys/rancher-ci-signing-key.asc")' 'vendored Rancher key is not embedded'

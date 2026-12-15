@@ -2,7 +2,7 @@
  * Creates a Leap Micro snapshot for Kube-Hetzner
  */
 packer {
-  required_version = "= 1.16.0"
+  required_version = ">= 1.16.0, < 2.0.0"
 
   required_plugins {
     hcloud = {

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Bug Fixes
 
+- Relaxed the Packer CLI constraint in the Packer templates and plugin installer from exact `= 1.16.0` to `>= 1.16.0, < 2.0.0` so current Packer 1.16.x+ releases from Homebrew, zypper, and apt work out of the box while keeping the exact `hcloud` plugin `1.7.2` SHA-256 and metadata verification intact (#2309; thanks @jidckii).
 - Enabled Hetzner CCM networking (`HCLOUD_NETWORK`) and private-IP ingress load-balancer targets for single-network Tailscale clusters (`network_scope = "primary"` on all active nodepools), fixing control planes remaining stuck with `node.cloudprovider.kubernetes.io/uninitialized` and ingress LB health checks timing out against closed public firewalls; multinetwork Tailscale and `cilium_public_overlay` remain split (#2303).
 - Selected Traefik's `service.spec.type` values path for chart v40+ (and `latest`/`*`) while preserving `service.type` for earlier pins (#2296, #2319; thanks @loxy and @acschm1d).
 

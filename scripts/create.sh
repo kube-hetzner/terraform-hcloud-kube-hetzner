@@ -32,7 +32,7 @@ else
 fi
 
 command -v packer >/dev/null 2>&1 || {
-    echo "Packer 1.16.0 is required. Install it from https://releases.hashicorp.com/packer/1.16.0/."
+    echo "Packer >= 1.16.0 (< 2.0.0) is required. Install it from https://releases.hashicorp.com/packer/."
     exit 1
 }
 command -v hcloud >/dev/null 2>&1 || {
