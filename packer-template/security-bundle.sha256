@@ -2,7 +2,7 @@
 # Keep this list exact: scripts/install-packer-security-bundle.sh rejects
 # missing, duplicate, or additional entries.
 286ed3ab4c7a17436c21e09aa9e860c9dbf4b5fb49aa0afbcc02a999d38b9614  hcloud-leapmicro-snapshots.pkr.hcl
-20a3358acc8bea9c6a1d986abcb7a99dd7537ee097256bd96d5695bb3a7a0b47  hcloud-microos-snapshots.pkr.hcl
+2974306eb476a1f7b7b0a9fedcdea70134c8b3753b7a930f104514bd544011d0  hcloud-microos-snapshots.pkr.hcl
 b5745739ebfb95b25b8e810f9bcb847fe750ccda598bd85f02f0e974599a6d7e  keys/opensuse-project-signing-key.asc
 7d2415f7fc532c365c8874bfad966566daaa0d04a9a5ba14d1db6080a9c12629  keys/rancher-ci-signing-key.asc
 254585d32954ef6b2103ec16f0e6e6818b61107ffe024d464a5ae4b6c8eb57b9  scripts/install-packer-security-bundle.sh
