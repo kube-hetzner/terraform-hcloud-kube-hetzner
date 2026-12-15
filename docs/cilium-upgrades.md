@@ -79,7 +79,7 @@ unrelated traffic can increment these counters too. Check both directions across
 Cloud and Robot nodes, the actual pod route MTU, and tests within that MTU.
 `ping: sendmsg: Message too large` with DF set is a local route-MTU rejection,
 not proof that a packet was sent and blackholed. The reporter's corrected
-[hybrid-cluster measurements](https://github.com/mysticaltech/terraform-hcloud-kube-hetzner/issues/2286#issuecomment-5617941361)
+[hybrid-cluster measurements](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2286#issuecomment-5617941361)
 illustrate this distinction and the need to replace old pod interfaces.
 
 ## K3s agents and kube-proxy

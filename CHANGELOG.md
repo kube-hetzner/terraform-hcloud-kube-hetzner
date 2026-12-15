@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Traefik default chart security refresh**: The reviewed default Traefik chart updates from `41.0.1` (Proxy `v3.7.5`) to `41.7.0` (Proxy `v3.7.14`). Explicit chart/image pins and custom Helm image values are unchanged and should be reviewed separately. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing/Gateway setups. This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement.
 - **Traefik v40+ `service.spec.type` schema**: Traefik chart v40+ uses `service.spec.type`; custom `traefik_values` or `traefik_merge_values` must use the chart-native path, while earlier chart pins still use `service.type` (#2296, #2319).
-- **Single-network Tailscale clusters using the #2303 CCM workaround**: Single-network Tailscale clusters (`network_scope = "primary"` across all active pools) now enable Hetzner CCM networking and attach the managed ingress load balancer to the primary network automatically. If you previously added `hetzner_ccm_merge_values` to enable `networking.enabled: true`, remove that override; if CCM already attached your ingress load balancer to the primary network outside Terraform, import `hcloud_load_balancer_network.cluster[0]` before applying (#2303).
+- **Single-network Tailscale clusters using the #2303 CCM workaround**: Single-network Tailscale clusters (`network_scope = "primary"` across all active pools) now enable Hetzner CCM networking and attach the managed ingress load balancer to the primary network automatically. If you previously added `hetzner_ccm_merge_values` to enable `networking.enabled: true`, remove that override; if CCM already attached your ingress load balancer to the primary network outside Terraform, import `module.<name>.hcloud_load_balancer_network.cluster[0]` before applying (#2303).
 - **Redundant NAT pairs**: Existing redundant NAT pairs replay readiness and reconciliation because the rendered cloud-init hash changes. Reconciliation restarts keepalived, and both routers can restart concurrently during a normal apply; review a saved populated-state plan and use a controlled one-router-at-a-time maintenance window when upgrading redundant NAT pairs (Refs #2282).
 
 ### 🔒 Security
@@ -24,14 +24,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Relaxed the Packer CLI constraint in the Packer templates and plugin installer from exact `= 1.16.0` to `>= 1.16.0, < 2.0.0` so current Packer 1.16.x+ releases from Homebrew, zypper, and apt work out of the box while keeping the exact `hcloud` plugin `1.7.2` SHA-256 and metadata verification intact (#2309; thanks @jidckii).
 - Enabled Hetzner CCM networking (`HCLOUD_NETWORK`) and private-IP ingress load-balancer targets for single-network Tailscale clusters (`network_scope = "primary"` on all active nodepools), fixing control planes remaining stuck with `node.cloudprovider.kubernetes.io/uninitialized` and ingress LB health checks timing out against closed public firewalls; multinetwork Tailscale and `cilium_public_overlay` remain split (#2303).
 - Selected Traefik's `service.spec.type` values path for chart v40+ (and `latest`/`*`) while preserving `service.type` for earlier pins (#2296, #2319; thanks @loxy and @acschm1d).
-
 - With `kubernetes_config_updates_use_kured_sentinel = true`, config updates now touch the kured sentinel on the host (`/var/run/reboot-required` by default) instead of the path inside the kured pod, so kured sees it and reboots the node (#2321, #2322; thanks @nikolaszimmermann).
 - Fixed planning failures ("Inconsistent conditional result types") when mixing `count`-based and `nodes`-map-based agent or control-plane nodepools (#2312, #2313, #2314; thanks @raphaelhohmann and @knuurr).
 - Omit `HCLOUD_FIREWALL` for private-only Cluster Autoscaler nodes, including NAT-router configurations; public autoscaler nodes retain the configured firewall (#2318; thanks @acschm1d).
 - The post-install readiness gate now accepts a rolled-out DaemonSet when a managed ingress controller runs with `kind: DaemonSet` and no Deployment of that name exists, instead of timing out after 600 seconds (#2304, #2308; thanks @mshestalyuk, @sarankumar1325, and @pschiffe).
-- Cap the inferred Cilium base MTU at the smallest declared `extra_robot_nodes[].mtu`, including when Robot CCM is disabled. Cloud-only defaults and explicit Helm overrides are unchanged. Manually joined nodes still require an explicit underlay budget, and existing pods need controlled recreation to pick up changed MTUs; see [Cilium MTU diagnostics](docs/cilium-upgrades.md#use-the-smallest-underlay) (Refs #2286; thanks @ChrisKretschmer).
+- Cap the inferred Cilium base MTU at the smallest declared `extra_robot_nodes[].mtu`, including when Robot CCM is disabled. Cloud-only defaults and explicit Helm overrides are unchanged. Manually joined nodes still require an explicit underlay budget, and existing pods need controlled recreation to pick up changed MTUs; see [Cilium MTU diagnostics](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/cilium-upgrades.md#use-the-smallest-underlay) (Refs #2286; thanks @ChrisKretschmer).
 - Wait for the two-router alias handoff's asynchronous actions, retain terminal responses received at the deadline, reject mismatched/malformed action and alias readback responses, and bound further observation requests (Refs #2282; thanks @clemlesne).
 - NAT bootstrap readiness no longer masks cloud-init failures: exit 0 remains unchanged, fatal exit 1 stops dependent work, and exit 2 is accepted only for structured completed/enabled runs with `WARNING`-only entries (Refs #2283; thanks @clemlesne).
+
+### 🔧 Changes
+
+- Updated `dflook/terraform-fmt-check` CI action from `3.0.1` to `3.1.3` (#2311).
+- Added network-attachment boundary regression tests preserving Hetzner's 100-attachment limit with autoscaler caps and named static nodes (Refs #2298).
+
+### 📚 Documentation
+
+- Clarified Longhorn agent retirement and in-place resize limits in `docs/operations.md` and `docs/llms.md` (Refs #2299; thanks @clemlesne).
+- Expanded Cilium smallest-underlay MTU documentation for manually joined Robot/vSwitch nodes in `docs/cilium-upgrades.md` (Refs #2286; thanks @ChrisKretschmer).
 
 ## [3.2.1] - 2026-09-09
 
