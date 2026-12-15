@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-15
+
 ### ⚠️ Upgrade Notes
 
 - **Traefik default chart update (`41.7.0` -> `42.4.3`)**: The reviewed default Traefik chart updates from `41.7.0` (Proxy `v3.7.14`) to `42.4.3` (Proxy `v3.7.20`). Chart `42.4.3` requires Kubernetes `>= 1.30.0`, adds a 5-second graceful shutdown (`requestAcceptGraceTimeout: 5s`), and chart `42.3.1+` strictly rejects the removed legacy `service.type` key (custom `traefik_values` or `traefik_merge_values` must use `service.spec.type`). This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement. `traefik_image_tag` remains empty by default; operators wanting `v3.7.22` can explicitly set `traefik_image_tag = "v3.7.22"`. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v42.4.3#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) before upgrading.
