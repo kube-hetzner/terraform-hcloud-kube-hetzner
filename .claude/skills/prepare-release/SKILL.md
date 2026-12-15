@@ -88,7 +88,7 @@ digraph release_flow {
     classify [label="2. Classify release type"];
     changelog [label="3. Update CHANGELOG.md"];
     badges [label="4. Update version badges"];
-    gpt [label="5. Update GPT knowledge"];
+    knowledge [label="5. Update knowledge artifact (optional)"];
     notes [label="6. Verify CHANGELOG.md release content"];
     commit [label="7. Commit preparation"];
     release [label="8. If explicitly authorized: tag + monitor workflow"];
@@ -96,8 +96,8 @@ digraph release_flow {
     analyze -> classify;
     classify -> changelog;
     changelog -> badges;
-    badges -> gpt;
-    gpt -> notes;
+    badges -> knowledge;
+    knowledge -> notes;
     notes -> commit;
     commit -> release;
 }
@@ -134,8 +134,14 @@ or documentation. Ignore internal refactors unless they alter behavior.
 ### Breaking Change Indicators
 - Variable removed or renamed
 - Default value changes behavior
-- Resource naming changes (causes recreation)
+- Protected cloud infrastructure naming/key changes (causes replacement of `hcloud_*`, `random_*`, or `tls_*` resources)
 - Required migration steps
+
+Note: Expected, idempotent replays of operational `terraform_data` reconciliation
+resources (for example `kustomization`, `post_install_readiness`, or
+`configure_autoscaler` when addon defaults or readiness scripts improve) are
+allowed in PATCH/MINOR releases when zero protected cloud infrastructure
+resources are destroyed or replaced and the replay is documented in Upgrade Notes.
 
 Obtain the mandatory independent review of breaking-change and resource-
 recreation risk. Give the reviewer the exact release diff and require a final
@@ -226,17 +232,29 @@ awk '/^## \[Unreleased\]/{flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md
 
 If a separate release-notes file exists in a future train, use it as a drafting aid, but copy the final release content into `CHANGELOG.md` under `## [Unreleased]` before tagging so the automation can consume it.
 
-Before tagging a v3 release, run the local readiness gates:
+Before tagging a v3 release, run the local readiness gates (full parity with `.github/workflows/lint_pr.yaml` plus release/live checks):
 
 ```bash
 terraform fmt -recursive
 terraform-docs markdown table --config .terraform-docs.yml --output-mode inject --output-file docs/terraform.md .
+python3 scripts/sync_docs_site.py --check
 terraform init -backend=false -input=false
 terraform validate -no-color
 tmpdir="$(mktemp -d)"
 rsync -a --exclude .git --exclude .terraform --exclude .terraform-tofu ./ "$tmpdir"/
 (cd "$tmpdir" && tofu init -backend=false -input=false && tofu validate -no-color)
 rm -rf "$tmpdir"
+python3 scripts/render_harness.py
+python3 scripts/contract_negative_tests.py
+python3 scripts/tests/test_kubernetes_channels.py --cli terraform
+python3 scripts/tests/test_migration_network_plan.py
+python3 scripts/tests/test_cilium_intake.py
+python3 scripts/tests/test_image_download.py
+python3 scripts/tests/test_haproxy_proxy_protocol.py
+packer fmt -check packer-template/hcloud-leapmicro-snapshots.pkr.hcl packer-template/hcloud-microos-snapshots.pkr.hcl
+packer validate -syntax-only packer-template/hcloud-leapmicro-snapshots.pkr.hcl
+packer validate -syntax-only packer-template/hcloud-microos-snapshots.pkr.hcl
+shellcheck --severity=warning packer-template/scripts/*.sh scripts/*.sh scripts/tests/*.sh
 uv run scripts/validate_tailscale_large_scale_examples.py
 uv run scripts/validate_v3_final_polish_examples.py
 uv run scripts/smoke_v3_plan_matrix.py
@@ -244,6 +262,7 @@ scripts/tests/test_github_release_controls_contract.sh
 scripts/check-github-release-controls.sh
 scripts/tests/test_create_distribution.sh
 scripts/tests/test_generated_site_contract.sh
+scripts/tests/test_release_workflow_contract.sh
 ```
 
 The GitHub control check is a live, authenticated pre-release gate. It verifies
@@ -464,7 +483,7 @@ Files that may need version updates:
 | `docs/v2-to-v3-migration.md` | Target module version in the migration example |
 | `.claude/skills/kh-assistant/SKILL.md` | Checked-in current release baseline (still verify live at startup) |
 | `.claude/skills/*/SKILL.md` | Operator workflows, v3 migration names, validation gates |
-| GPT knowledge | meta.version |
+| Knowledge artifact | `meta.version` (optional, local/MCP tooling) |
 
 ## Quick Checklist
 

@@ -65,7 +65,7 @@ gh issue view <number> --repo kube-hetzner/terraform-hcloud-kube-hetzner --json 
 | 🟡 **EDGE CASE** | Unusual config, specific region, large scale | Evaluate effort |
 | 🟠 **USER ERROR** | Bad kube.tf, syntax errors, wrong variables | Help + docs |
 | ⚪ **OLD VERSION** | Module version < current, known fixed issue | Ask to upgrade |
-| 🔵 **FEATURE REQUEST** | "Would be nice if...", "Can you add..." | Discussions |
+| 🔵 **FEATURE REQUEST** | "Would be nice if...", "Can you add..." | Implement if small/aligned, track, or discuss |
 | 💬 **QUESTION** | Needs help, not a bug | Answer or docs |
 | ❓ **NEEDS INFO** | Can't reproduce, missing details | Ask for info |
 
@@ -228,7 +228,7 @@ I'll close this issue, but feel free to ping me in the discussion!
 | EDGE CASE | Keep open, evaluate | `bug`, `edge-case` |
 | USER ERROR | Close with help | `user-config` |
 | OLD VERSION | Close | `old-version` |
-| FEATURE REQUEST | Move to Discussions | - |
+| FEATURE REQUEST | Track/implement if well-scoped & aligned, else Discussions | `enhancement` |
 | QUESTION | Answer and close | `question` |
 | NEEDS INFO | Keep open, add label | `needs-info` |
 
@@ -277,6 +277,7 @@ gh issue close <num> --comment "Closing because..."
 # Close as not planned
 gh issue close <num> --reason "not planned" --comment "..."
 
-# Transfer to discussions
-gh issue transfer <num> --repo kube-hetzner/terraform-hcloud-kube-hetzner
+# Convert an issue to a Discussion (note: `gh issue transfer` moves issues across
+# repositories, not to Discussions — use the GitHub UI or GraphQL convertIssueToDiscussion)
+# gh api graphql -f query='mutation($issueId: ID!, $catId: ID!) { convertIssueToDiscussion(input: {issueId: $issueId, categoryId: $catId}) { discussion { url } } }' -f issueId=... -f catId=...
 ```
