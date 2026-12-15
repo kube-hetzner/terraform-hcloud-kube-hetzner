@@ -9,12 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Upgrade Notes
 
-- RKE2 v1.36+ server configuration now explicitly disables distribution-bundled ingress so it cannot compete with KH's selected controller. Existing v1.36+ configurations may require a managed server-config rollout; inspect the saved plan and use the serial upgrade procedure in [the upgrade guide](docs/upgrades.md). The older pinned default remains unchanged. Explicit custom server-config overrides are not rewritten.
-- Resolved initial RKE2 v1.37+ configurations also disable the independent bundled Gateway API CRD chart, keeping KH's selected bundle/provider authoritative. If that chart is already installed, stop before rollout and verify the [CRD-retaining ownership handover](docs/upgrades.md#rke2-bundled-gateway-api-crds); do not uninstall CRDs or silently downgrade a newer schema. Automated upgrades do not recompute this initial-version guard.
+- RKE2 v1.36+ server configuration now explicitly disables distribution-bundled ingress so it cannot compete with KH's selected controller. Existing v1.36+ configurations may require a managed server-config rollout; inspect the saved plan and use the serial upgrade procedure in [the upgrade guide](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/upgrades.md). The older pinned default remains unchanged. Explicit custom server-config overrides are not rewritten.
+- Resolved initial RKE2 v1.37+ configurations also disable the independent bundled Gateway API CRD chart, keeping KH's selected bundle/provider authoritative. If that chart is already installed, stop before rollout and verify the [CRD-retaining ownership handover](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/upgrades.md#rke2-bundled-gateway-api-crds); do not uninstall CRDs or silently downgrade a newer schema. Automated upgrades do not recompute this initial-version guard.
 
 ### 🚀 New Features
 
 - Accept the `v1.37` channel for K3s and RKE2 without changing defaults (#2294; thanks @steache).
+- Add `ssh_use_private_network` to route Terraform SSH/provisioning connections over the Hetzner private network (node private IPs) instead of public IPs, for runners that can reach the private network directly (in-cluster CI, VPN, WireGuard peers). Default is off; no resource recreation or behavior change for existing clusters (#2297; thanks @krisztiansala).
+
+### 🐛 Bug Fixes
+
+- Suppress RKE2 v1.36+ bundled ingress in both first-server bootstrap and managed control-plane configuration, including when KH uses another controller or none (#2294).
+- Suppress RKE2 v1.37+ standalone bundled Gateway CRDs without changing older/1.36 server YAML, KH Gateway provider selection, explicit CRD pins, or custom server-config precedence (#2294).
 
 ## [3.2.2] - 2026-12-15
 
@@ -52,11 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clarified Longhorn agent retirement and in-place resize limits in `docs/operations.md` and `docs/llms.md` (Refs #2299; thanks @clemlesne).
 - Expanded Cilium smallest-underlay MTU documentation for manually joined Robot/vSwitch nodes in `docs/cilium-upgrades.md` (Refs #2286; thanks @ChrisKretschmer).
-
-### 🐛 Bug Fixes
-
-- Suppress RKE2 v1.36+ bundled ingress in both first-server bootstrap and managed control-plane configuration, including when KH uses another controller or none (#2294).
-- Suppress RKE2 v1.37+ standalone bundled Gateway CRDs without changing older/1.36 server YAML, KH Gateway provider selection, explicit CRD pins, or custom server-config precedence (#2294).
 
 ## [3.2.1] - 2026-09-09
 
