@@ -129,6 +129,10 @@ shared-subnet nodepools.
 It also checks autoscaler firewall attachment across all eight IPv4, IPv6, and
 NAT-router combinations, with the effective flags from `autoscaler-agents.tf`.
 
+It also evaluates all four CoreDNS AAAA filter guards for K3s and RKE2.
+The matrix covers IPv4/IPv6 with the flag omitted, `false`, `true`, and `null`.
+It checks default script preservation and empty filter commands with `false`, not live DNS behavior.
+
 When adding a new `*_values_default` heredoc or high-risk rendered template, add
 it to `scripts/render_harness.py` with a structure assertion instead of a large
 snapshot. Prefer assertions for paths and invariants that have caused live-gate
