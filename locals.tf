@@ -332,7 +332,7 @@ EOT
     hetzner_csi    = "2.21.2"
     kured          = "1.23.0"
     calico         = "v3.32.1"
-    traefik        = "41.7.0"
+    traefik        = "42.4.3"
     nginx          = "4.15.1"
     haproxy        = "1.52.1"
     longhorn       = "v1.12.0"
@@ -1125,17 +1125,31 @@ EOT
     testing = "v1.18.2-rc3+k3s1"
     "v1.33" = "v1.33.13+k3s2"
     "v1.36" = "v1.36.3+k3s1"
+    "v1.37" = "v1.37.3+k3s1"
   }
   rke2_channel_release_manifest = {
     stable  = "v1.35.7+rke2r1"
     latest  = "v1.36.3+rke2r1"
     testing = "v1.18.9-beta22+rke2"
     "v1.36" = "v1.36.3+rke2r1"
+    "v1.37" = "v1.37.3+rke2r1"
   }
 
   # Digests were captured from the official GitHub release assets/checksum
   # files and are independent of the immutable installer script pins.
   k3s_release_sha256_manifest = {
+    "v1.37.3+k3s1" = tomap({
+      amd64 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
+      arm64 = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84"
+    })
+    "v1.37.0+k3s1" = tomap({
+      amd64 = "39eed8f53f277497dfc2542f66eab0ed68a94dfc598946dbebfb50366916c7a2"
+      arm64 = "9bc2c128a597bf7c10ee45df844f2838251ba53806f7673d7fea24a6cb1b6a99"
+    })
+    "v1.36.7+k3s1" = tomap({
+      amd64 = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+      arm64 = "07c1f431b6fb6a809092a530fe3050215592b6a853f1918b8273dcfc9406b21b"
+    })
     "v1.36.3+k3s1" = tomap({
       amd64 = "2f98a9f8fe5782479ee2d54e70a1b10a7f6fd4cae8d38ed3098452dc6eed76b5"
       arm64 = "c9a209103f480f163b7c6a56f00862b4481927b284dc29a3716bb70d886691a8"
@@ -1150,6 +1164,18 @@ EOT
     })
   }
   rke2_release_sha256_manifest = {
+    "v1.37.3+rke2r1" = tomap({
+      amd64 = "500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51"
+      arm64 = "35d46007bdcffe84a8ecfacce02cf15a133e91a594951168065c248fbe7ed460"
+    })
+    "v1.37.0+rke2r1" = tomap({
+      amd64 = "57eed94ca59e1245234ad1f97d84a29a31c0b02a59760af3b7d4338c40d5b513"
+      arm64 = "fe98d738ee2b052674cd59ac6f28ffb3c28bf9e9cfdb025cf6ae1e03971ffd10"
+    })
+    "v1.36.7+rke2r1" = tomap({
+      amd64 = "0248a218604ad73efc65fe76563abc80e4dde4283164a3e20d2af5a78b363bbf"
+      arm64 = "ff73f9f7fa84632aa6875c4917222901ff58b3270b6ffba8361a3dc48594c44d"
+    })
     "v1.32.5+rke2r1" = tomap({
       amd64 = "ea3d90462a9fcc3825ebff121e3654af657f3cbfae783c403594216a299a5c8f"
       arm64 = "42f89ee6564da9cb8c22d510895e16ab4e175b82ada2e4527b44d351029150fc"
@@ -1440,6 +1466,7 @@ EOT
         taints : compact(concat(local.default_control_plane_taints, nodepool_obj.taints)),
         kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.control_plane_schema_default_kubelet_args) ? try(local.control_plane_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.control_plane_safe_fallback_kubelet_args) : nodepool_obj.kubelet_args,
         backups : nodepool_obj.backups,
+        delete_protection : coalesce(nodepool_obj.delete_protection, false),
         floating_ip : nodepool_obj.floating_ip,
         floating_ip_id : nodepool_obj.floating_ip_id,
         append_random_suffix : nodepool_obj.append_random_suffix,
@@ -1482,6 +1509,7 @@ EOT
           taints : compact(concat(local.default_control_plane_taints, nodepool_obj.taints)),
           kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.control_plane_schema_default_kubelet_args) ? try(local.control_plane_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.control_plane_safe_fallback_kubelet_args) : nodepool_obj.kubelet_args,
           backups : nodepool_obj.backups,
+          delete_protection : coalesce(nodepool_obj.delete_protection, false),
           swap_size : nodepool_obj.swap_size,
           zram_size : nodepool_obj.zram_size,
           selinux : nodepool_obj.selinux,
@@ -1549,7 +1577,7 @@ EOT
         taints : compact(concat(local.default_agent_taints, nodepool_obj.taints)),
         kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.agent_schema_default_kubelet_args) ? try(local.agent_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.agent_schema_default_kubelet_args) : nodepool_obj.kubelet_args,
         backups : lookup(nodepool_obj, "backups", false),
-        delete_protection : lookup(nodepool_obj, "delete_protection", false),
+        delete_protection : coalesce(nodepool_obj.delete_protection, false),
         append_random_suffix : nodepool_obj.append_random_suffix,
         swap_size : nodepool_obj.swap_size,
         zram_size : nodepool_obj.zram_size,
@@ -1596,7 +1624,7 @@ EOT
           taints : compact(concat(local.default_agent_taints, nodepool_obj.taints)),
           kubelet_args : jsonencode(nodepool_obj.kubelet_args) == jsonencode(local.agent_schema_default_kubelet_args) ? try(local.agent_size_aware_kubelet_args_by_server_type[nodepool_obj.server_type], local.agent_schema_default_kubelet_args) : nodepool_obj.kubelet_args,
           backups : lookup(nodepool_obj, "backups", false),
-          delete_protection : lookup(nodepool_obj, "delete_protection", false),
+          delete_protection : coalesce(nodepool_obj.delete_protection, false),
           append_random_suffix : nodepool_obj.append_random_suffix,
           swap_size : nodepool_obj.swap_size,
           zram_size : nodepool_obj.zram_size,
@@ -2669,8 +2697,14 @@ EOT
   ingress_max_replica_count = (var.ingress_max_replica_count > local.ingress_replica_count) ? var.ingress_max_replica_count : local.ingress_replica_count
 
   # Disable distribution-bundled addons that kube-hetzner replaces or manages.
-  disable_extras      = concat(var.enable_local_storage ? [] : ["local-storage"], local.using_klipper_lb ? [] : ["servicelb"], ["traefik"], var.enable_metrics_server ? [] : ["metrics-server"])
-  disable_rke2_extras = ["rke2-ingress-nginx"]
+  disable_extras = concat(var.enable_local_storage ? [] : ["local-storage"], local.using_klipper_lb ? [] : ["servicelb"], ["traefik"], var.enable_metrics_server ? [] : ["metrics-server"])
+  # RKE2 v1.37 adds an independent Gateway CRD chart; KH owns its selected bundle.
+  disable_rke2_extras = concat(["rke2-ingress-nginx"], try(tonumber(regex("^v?1\\.([0-9]+)\\.", local.rke2_initial_version)[0]) >= 37, false) ? ["rke2-gateway-api-crd"] : [])
+  # RKE2 v1.36+ defaults to bundled Traefik; KH owns ingress chart selection.
+  # Leave older server YAML unchanged to avoid an unrelated configuration rollout.
+  rke2_ingress_config = try(tonumber(regex("^v?1\\.([0-9]+)\\.", local.rke2_initial_version)[0]) >= 36, false) ? {
+    ingress-controller = ["none"]
+  } : {}
 
   # Determine if scheduling should be allowed on control plane nodes, which will be always true for single node clusters and clusters or if scheduling is allowed on control plane nodes
   allow_scheduling_on_control_plane = local.is_single_node_cluster ? true : var.allow_scheduling_on_control_plane

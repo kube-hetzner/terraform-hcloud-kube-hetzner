@@ -3000,6 +3000,111 @@ def run_shell_checks(scratch: TerraformScratch) -> None:
         bash_syntax_check(name, script)
 
 
+def assert_control_plane_delete_protection_contract() -> None:
+    cp_tf = (REPO_ROOT / "control_planes.tf").read_text(encoding="utf-8")
+    cp_block_start = cp_tf.index('module "control_planes" {')
+    cp_block_end = cp_tf.index("\n}\n", cp_block_start)
+    cp_block = cp_tf[cp_block_start:cp_block_end]
+    if "delete_protection" not in cp_block or "each.value.delete_protection" not in cp_block:
+        fail("control_plane delete_protection", 'module "control_planes" must pass delete_protection = each.value.delete_protection')
+
+    locals_src = LOCALS_TF.read_text(encoding="utf-8")
+    for block_name in (
+        "control_plane_nodes_from_integer_counts",
+        "control_plane_nodes_from_maps_for_counts",
+        "agent_nodes_from_integer_counts",
+        "agent_nodes_from_maps_for_counts",
+    ):
+        start = locals_src.index(f"  {block_name} =")
+        end = locals_src.index("  ]...)", start)
+        block = locals_src[start:end]
+        if "delete_protection : coalesce(nodepool_obj.delete_protection, false)" not in block:
+            fail("control_plane delete_protection", f"{block_name} missing coalesce(nodepool_obj.delete_protection, false)")
+
+    vars_src = VARIABLES_TF.read_text(encoding="utf-8")
+    cp_var_start = vars_src.index('variable "control_plane_nodepools"')
+    cp_var_end = vars_src.index("\nvariable ", cp_var_start + 1)
+    cp_var = vars_src[cp_var_start:cp_var_end]
+    if "delete_protection     = optional(bool, false)" not in cp_var:
+        fail("control_plane delete_protection", "control_plane_nodepools must declare pool-level delete_protection = optional(bool, false)")
+    if "nodes = optional(map(object({" not in cp_var:
+        fail("control_plane delete_protection", "control_plane_nodepools nodes map not found")
+    cp_nodes_section = cp_var[cp_var.index("nodes = optional(map(object({"):]
+    if "delete_protection     = optional(bool, null)" not in cp_nodes_section:
+        fail("control_plane delete_protection", "control_plane_nodepools.nodes must declare delete_protection = optional(bool, null)")
+
+    agent_var_start = vars_src.index('variable "agent_nodepools"')
+    agent_var_end = vars_src.index("\nvariable ", agent_var_start + 1)
+    agent_var = vars_src[agent_var_start:agent_var_end]
+    agent_nodes_section = agent_var[agent_var.index("nodes = optional(map(object({"):]
+    if "delete_protection         = optional(bool, null)" not in agent_nodes_section:
+        fail("control_plane delete_protection", "agent_nodepools.nodes must declare delete_protection = optional(bool, null)")
+
+    print_pass("control_plane delete_protection", "pool default (false) and per-node map override wired symmetrically for control planes and agents")
+
+
+def run_coredns_aaaa_filter_checks() -> None:
+    """Evaluate the four production guards with the actual input declaration."""
+    flag = "enable_ipv4_only_coredns_aaaa_filter"
+    script_name = "ipv4_only_coredns_aaaa_filter_script"
+    source = (REPO_ROOT / "init.tf").read_text(encoding="utf-8")
+    declaration = re.search(
+        rf'variable "{flag}" \{{[^}}]*\}}', VARIABLES_TF.read_text(encoding="utf-8")
+    )
+    if declaration is None:
+        fail("CoreDNS AAAA filter", f"missing input {flag}")
+    for contract in ("type=bool", "nullable=false"):
+        if contract not in normalize_hcl(declaration.group()):
+            fail("CoreDNS AAAA filter", f"input requires {contract}")
+
+    callers = []
+    clis = ("kubectl", "/opt/bin/kubectl --kubeconfig=/etc/rancher/rke2/rke2.yaml")
+    for resource in ("kustomization", "rke2_kustomization"):
+        start = source.index(f'resource "terraform_data" "{resource}" {{')
+        end = source.find('\nresource "', start + 1)
+        block = source[start:end if end != -1 else len(source)]
+        matches = list(re.finditer(
+            rf"^[ \t]*([^\n]+\?\s*\[\]\s*:\s*\[\s*\n"
+            rf"\s*replace\(local\.{script_name},[^\n]+\)\s*\n\s*\])",
+            block, re.MULTILINE,
+        ))
+        if len(matches) != 2 or block.count(f"local.{script_name}") != 2:
+            fail("CoreDNS AAAA filter", f"{resource}: expected two guarded calls")
+        apply_cli = "kubectl" if resource == "kustomization" else "${local.kubectl_cli}"
+        apply = block.index(f'"{apply_cli} apply -k /var/post_install"')
+        if not matches[0].end() < apply < matches[1].start():
+            fail("CoreDNS AAAA filter", f"{resource}: expected calls before and after apply")
+        callers.extend(match.group(1) for match in matches)
+    if source.count(f"local.{script_name}") != 4:
+        fail("CoreDNS AAAA filter", "expected exactly four production calls")
+
+    script = extract_heredoc(script_name)
+    with tempfile.TemporaryDirectory(prefix="kh-coredns-") as directory:
+        root = Path(directory)
+        scratch = TerraformScratch(root, {})
+        (root / "coredns.tf").write_text(
+            declaration.group() + '\nvariable "test_ipv6" { type = bool }\n'
+            + "locals {\n  cluster_has_ipv6 = var.test_ipv6\n"
+            + f"  kubectl_cli = {hcl_value(clis[1])}\n"
+            + f"  {script_name} = {hcl_value(script)}\n}}\n",
+            encoding="utf-8",
+        )
+        expression = "jsonencode([" + ", ".join(callers).replace("\n", " ") + "])"
+        for enabled in ("omitted", False, True, None):
+            for ipv6 in (False, True):
+                inputs = {"test_ipv6": ipv6}
+                if enabled != "omitted":
+                    inputs[flag] = enabled
+                (root / "terraform.tfvars.json").write_text(json.dumps(inputs), encoding="utf-8")
+                calls = json.loads(json.loads(scratch.console(expression)))
+                active = enabled is not False and not ipv6
+                expected = [[script.replace("__KUBECTL__", cli)] if active else []
+                            for cli in clis for _ in range(2)]
+                if calls != expected:
+                    fail("CoreDNS AAAA filter", f"flag={enabled}, ipv6={ipv6}: unexpected commands")
+    print_pass("CoreDNS AAAA filter", "four guards: false/true/omitted/null × IPv4/IPv6; K3s and RKE2")
+
+
 def run_kustomization_path_checks(scratch: TerraformScratch) -> None:
     suffix = json.loads(
         json.loads(
@@ -3093,6 +3198,8 @@ def main() -> int:
         run_autoscaler_overlay_node_ip_checks()
         run_autoscaler_manifest_checks(scratch)
         run_kubeconfig_checks(scratch)
+        assert_control_plane_delete_protection_contract()
+        run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)

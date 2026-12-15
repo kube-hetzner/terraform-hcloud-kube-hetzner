@@ -321,7 +321,7 @@ Pin the module to the target v3 tag:
 ```hcl
 module "kube-hetzner" {
   source  = "kube-hetzner/kube-hetzner/hcloud"
-  version = "3.2.2"
+  version = "3.3.0"
 }
 ```
 

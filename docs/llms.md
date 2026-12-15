@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.2.2"
+  # version = "3.3.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.2.2"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.3.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.2.2"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.3.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -192,6 +192,19 @@ module "kube-hetzner" {
   * **Purpose:** Controls the `MaxAuthTries` setting for SSH connections made by Terraform/module scripts.
   * **Use Case:** If you have many keys loaded in your SSH agent, the server might close the connection before the correct key is tried. Increasing this value gives the SSH client more attempts to offer different keys.
   * **Caution:** Setting this too high could theoretically make brute-force attacks slightly easier if other security measures are weak, but the primary defense is strong key management.
+
+```terraform
+  # If Terraform runs where the Hetzner private network is reachable (in-cluster CI, VPN),
+  # provisioner SSH connections can use node private IPs instead of public IPs.
+  # ssh_use_private_network = true
+```
+
+* **`ssh_use_private_network` (Optional):**
+  * **Default:** `false`.
+  * **Purpose:** Prefers private IPs for Cloud control-plane and agent SSH connections, including host-module create-time provisioners and autoscaler registry/kubelet updates. Static-node `node_connection_overrides` and configured Tailscale SSH transport retain precedence. Remote-exec Tailscale bootstrap uses the initial route before the tailnet route is available.
+  * **Use Case:** Running Terraform from a runner that can route to each node's Hetzner private network (e.g. an in-cluster Atlantis pod, VPN, or WireGuard peer) while node firewalls deny SSH from public sources. Nodes without a private IP still fall back to their public addresses; this is a preference, not a private-only enforcement control.
+  * **Boundaries:** This does not change NAT bastion routing (`use_private_nat_router_bastion`), explicit Robot-node hosts, firewall rules, existing SSH listeners, API endpoint selection, or Kubernetes advertise/SAN/config inputs. Set `kubeconfig_server_address` explicitly for a different client access path. If the SSH host changes, Terraform replaces the SSH kubeconfig-fetch resource and reads the file again; review an existing-state plan before applying.
+  * **Primary Network:** Static Cloud nodes select their configured primary Network by ID for private SSH, including when extra networks are attached. This does not repair existing multi-network Kubernetes address outputs or establish live multi-network reachability. Autoscaled nodes with multiple private attachments still fall back to public addresses when `one(network)` is ambiguous.
 
 ```terraform
   # If you want to use an ssh key that is already registered within hetzner cloud, you can pass its id.
@@ -454,6 +467,9 @@ The subsequent sections on `control_plane_nodepools` and `agent_nodepools` are e
     * **`backups` (Boolean, Optional):**
       * Default: `false`.
       * If `true`, enables Hetzner's automated server backup service for nodes in this pool. This incurs additional cost per server.
+    * **`delete_protection` (Boolean, Optional):**
+      * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
+      * If `true`, enables Hetzner API delete and rebuild protection on static control-plane servers. Disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
     * **`enable_public_ipv4` (Boolean, Optional) / `enable_public_ipv6` (Boolean, Optional):**
       * Default: `true` for both.
       * If `false`, disables the public IPv4 or IPv6 interface on the server, respectively.
@@ -573,9 +589,9 @@ The example shows three control plane nodepools, each with one node, in differen
       * Hetzner permits five Firewalls per server. The module-managed firewall uses one slot, so the combined global, nodepool, and node lists may contain at most four unique IDs.
       * If a standalone attachment already owns the relationship, use the state-only handoff in [Day-2 Operations](operations.md#handoff-an-existing-firewall-attachment) before applying this setting.
       * When both public interfaces are disabled, firewall IDs are intentionally not attached because Hetzner Cloud Firewalls apply only to public networking.
-    * **`delete_protection` (Boolean, Optional, specific to agent nodepools):**
-      * Default: `false`.
-      * If `true`, enables Hetzner API delete and rebuild protection on every static server in the nodepool. Current tested hcloud provider behavior rejects deletion while it remains enabled, so disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
+    * **`delete_protection` (Boolean, Optional, supported on both `control_plane_nodepools` and `agent_nodepools`):**
+      * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
+      * If `true`, enables Hetzner API delete and rebuild protection on every matching static server. Current tested hcloud provider behavior rejects deletion while it remains enabled, so disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
       * This is a provider/API safety control, not a backup, Terraform `prevent_destroy`, durable storage, or a guarantee that a full-stack destroy is atomic. Protect persistent data independently.
     * **`longhorn_volume_size` (Number, Optional, specific to agent nodepools if Longhorn is enabled):**
       * If `enable_longhorn = true` (a global module setting), this attribute can be added to an agent nodepool definition.
@@ -870,6 +886,12 @@ The example shows three control plane nodepools, each with one node, in differen
   # Server/node creation timeout variable:
   #   - cluster_autoscaler_server_creation_timeout: Sets the timeout (in minutes) until which a newly created server/node has to become available before giving up and destroying it (defaults to 15, unit is minutes)
   #
+  # Snapshot selection variable:
+  #   - cluster_autoscaler_snapshot_selection: "id" (default) pins the snapshot resolved at plan time. "latest" makes the autoscaler pick the
+  #     newest available OS/distro-labeled snapshot at each server create, without a Terraform apply gate. Do not pin *_snapshot_id for
+  #     autoscaler architectures. Vet snapshots before publishing matching labels; retain a known-good image for rollback.
+  #     No matching snapshot fails scale-up. Static nodes keep plan-time IDs. See docs/operations.md for rollback limits.
+  #
   # Example:
   #
   # cluster_autoscaler_image = "registry.k8s.io/autoscaling/cluster-autoscaler"
@@ -878,9 +900,15 @@ The example shows three control plane nodepools, each with one node, in differen
   # cluster_autoscaler_log_to_stderr = true
   # cluster_autoscaler_stderr_threshold = "INFO"
   # cluster_autoscaler_server_creation_timeout = 15
+  # cluster_autoscaler_snapshot_selection = "id"
 ```
 
 * **Cluster Autoscaler Binary Configuration (Conditional on `autoscaler_nodepools` being set):**
+  * **`cluster_autoscaler_snapshot_selection` (String, Optional):**
+    * **Default:** `"id"`; allowed values are `"id"` and `"latest"`.
+    * **Purpose:** `"latest"` passes an OS/distro label selector through `imagesForArch` and the legacy `HCLOUD_IMAGE` fallback. The pinned official autoscaler `v1.33.3` filters available snapshots by actual server architecture and chooses the first `created:desc` result on each create. Custom autoscaler images must support this upstream contract.
+    * **Requirements:** Every configured autoscaler architecture, even in a zero-capacity pool, needs a matching snapshot without a global `*_snapshot_id` pin. MicroOS legacy snapshots without both OS and distro labels are not eligible. Static-only architectures retain their own pins.
+    * **Operations:** This bypasses Terraform's image rollout gate for future autoscaled nodes. Retain vetted images, exclude bad images from the selector to roll back future creates, and replace already-created bad nodes separately. See [snapshot selection and rollback](operations.md#snapshot-selection-and-rollback).
   * **`cluster_autoscaler_image` (String, Optional):**
     * **Default:** `registry.k8s.io/autoscaling/cluster-autoscaler` (the official Kubernetes project image).
     * **Purpose:** Allows specifying a custom container image for the Cluster Autoscaler deployment. Useful for air-gapped environments, private registries, or custom builds.
@@ -959,7 +987,7 @@ The example shows three control plane nodepools, each with one node, in differen
   #   volume        = true # Applies to volumes created for Longhorn via longhorn_volume_size
   # }
 
-  # Protect the nodes/servers themselves per agent nodepool (see agent_nodepools):
+  # Protect the nodes/servers themselves per control-plane or agent nodepool (or per-node via nodes.<key>.delete_protection):
   # delete_protection = true
 ```
 
@@ -971,7 +999,7 @@ The example shows three control plane nodepools, each with one node, in differen
     * `floating_ip = true`: Protects Hetzner Floating IPs (e.g., for egress nodepools).
     * `load_balancer = true`: Protects the Hetzner Load Balancer.
     * `volume = true`: Protects Hetzner Volumes (e.g., those created if `longhorn_volume_size` is used in an agent nodepool).
-  * **Note:** This variable does *not* cover the nodes/servers. To protect servers, set `delete_protection = true` on the relevant `agent_nodepools` entry.
+  * **Note:** This variable does *not* cover the nodes/servers. To protect servers, set `delete_protection = true` on the relevant `control_plane_nodepools` or `agent_nodepools` entry (or override per node with `nodes.<key>.delete_protection`).
   * **Benefit:** Adds an extra safety layer against accidental deletions.
 
 ```terraform
@@ -1308,7 +1336,7 @@ Excellent! Let's continue our meticulous dissection.
 ```
 
 * **`traefik_image_tag` (String, Optional, specific to `ingress_controller = "traefik"`):**
-  * **Default:** `""` (empty string), which uses the selected chart's `appVersion`. The reviewed chart default `41.7.0` uses `v3.7.14`, including the [current upstream security fixes](https://github.com/traefik/traefik/releases/tag/v3.7.14).
+  * **Default:** `""` (empty string), which uses the selected chart's `appVersion`. The reviewed chart default `42.4.3` uses `v3.7.20`, including the [current upstream security fixes](https://github.com/traefik/traefik/releases/tag/v3.7.20). Operators who want `v3.7.22` may explicitly set `traefik_image_tag = "v3.7.22"`.
   * **Purpose:** Allows you to pin the Traefik Proxy container image independently of the chart. Explicit chart/image pins and custom Helm `image.tag`/`image.digest` values are preserved, so those operators must review their effective image separately; changing the module default does not secure a pinned vulnerable image.
   * **Benefit:** Ensures version stability and allows controlled upgrades of Traefik.
 
@@ -1454,7 +1482,7 @@ Excellent! Let's continue our meticulous dissection.
 ```terraform
   # If you want to disable the automatic upgrade of k3s, you can set below to "false".
   # The default channel follows upstream stable. For production pinning, set k3s_version to an exact release tag.
-  # v1.33 and v1.36 are supported minor-line channels when k3s_version is empty.
+  # v1.33, v1.36 and v1.37 are supported minor-line channels when k3s_version is empty.
   # Bootstrap uses the module-reviewed release; automated upgrades follow the live channel.
   # For production use, always use an HA setup with at least 3 control-plane nodes and 2 agents, and keep this on for maximum security.
 
@@ -1602,7 +1630,7 @@ Excellent! Let's continue our meticulous dissection.
     * `"stable"`: Points to the latest stable k3s release.
     * `"latest"`: Points to the most recent k3s release, which might include release candidates or newer patches than "stable".
     * `"testing"`: For pre-release versions. Not for production.
-    * `"v1.33"` and `"v1.36"`: Supported minor-line channels when `k3s_version` is empty. Bootstrap uses a reviewed snapshot; automated upgrades follow only that minor's patch line.
+    * `"v1.33"`, `"v1.36"` and `"v1.37"`: Supported minor-line channels when `k3s_version` is empty. Bootstrap uses a reviewed snapshot; automated upgrades follow only that minor's patch line.
     * Other accepted minor values (e.g., `"v1.30"`, `"v1.29"`): Require an exact `k3s_version`, which owns installation and upgrade behavior.
   * **Rancher Compatibility (⚠️):** Rancher often has specific Kubernetes version compatibility requirements. Choose a `k3s_version` that is supported by the version of Rancher you intend to use (if `enable_rancher = true`). Pinning one minor below the absolute latest stable is still good practice for broader addon compatibility.
   * **Reference:** The k3s documentation links explain channels in detail.
@@ -2205,6 +2233,16 @@ Locked and loaded! Let's continue the detailed exploration.
   * **Kubernetes Limit:** "The number of different DNS servers is limited to 3 by Kubernetes itself" (actually, by the underlying Linux `resolv.conf` behavior, which typically only uses the first few).
   * **Recommendation:** Using a mix of reliable IPv4 and IPv6 DNS servers from different providers can improve DNS resolution robustness. Hetzner's own DNS servers are also a good choice as they are geographically close.
 
+```terraform
+  # Suppress CoreDNS AAAA answers on IPv4-only clusters (default: true).
+  # enable_ipv4_only_coredns_aaaa_filter = false
+```
+
+* **`enable_ipv4_only_coredns_aaaa_filter` (Boolean, Optional):**
+  * **Default:** `true`.
+  * **Purpose:** Suppresses CoreDNS `AAAA` answers on IPv4-only clusters for both K3s and RKE2.
+  * **Behavior:** Setting `false` skips filter installation and its CoreDNS restart before and after Kustomize, but does not remove a pre-existing filter. IPv6-enabled clusters always skip this filter.
+
 ---
 
 **Section 2.19: Control Plane Accessibility and Kubeconfig Options**
@@ -2739,12 +2777,12 @@ image:
 ```terraform
   # Unset uses the reviewed module default. Explicit pins are preserved.
   # See https://github.com/traefik/traefik-helm-chart/releases for the available versions.
-  # traefik_version = "41.7.0"
+  # traefik_version = "42.4.3"
 ```
 
 * **`traefik_version` (String, Optional, specific to `ingress_controller = "traefik"`):**
   * **Purpose:** Allows pinning the Traefik *Helm chart version* itself, distinct from `traefik_image_tag` which pins the container image version. Helm chart versions can change structure, available values, etc., independently of the application image version.
-  * **Upgrade:** Chart `41.7.0` is the first major-41 release using Traefik `v3.7.14`; `v3.7.13` still has subsequently disclosed vulnerabilities. Review the chart's [CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and the [application migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing, Gateway/Ingress-NGINX names and route precedence. A default chart change replays addon orchestration/readiness; review the saved populated-state plan before rollout. Custom values remain chart-native and are not translated.
+  * **Upgrade:** Reviewed default chart `42.4.3` uses Traefik Proxy `v3.7.20` (requires Kubernetes `>= 1.30.0` and adds a 5s graceful shutdown via `requestAcceptGraceTimeout: 5s`). Chart `42.3.1+` strictly rejects the removed `service.type` key, so custom `traefik_values` or `traefik_merge_values` must use `service.spec.type`. `traefik_image_tag` remains empty by default (operators may explicitly set `traefik_image_tag = "v3.7.22"` if desired). Review the chart's [CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v42.4.3#upgrading) and the [application migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing, Gateway/Ingress-NGINX names and route precedence. A default chart change replays addon orchestration/readiness; review the saved populated-state plan before rollout. Custom values remain chart-native and are not translated.
 
 ```terraform
   # Traefik, all Traefik helm values can be found at https://github.com/traefik/traefik-helm-chart/blob/master/traefik/values.yaml
@@ -3402,7 +3440,9 @@ These variables are part of the current v3 module contract and should be conside
   * **Default:** `rke2_channel = "v1.32"`, `rke2_version = "v1.32.5+rke2r1"`.
   * **Purpose:** Selects the RKE2 install channel or exact RKE2 version.
   * **Considerations:** Exact versions supersede channels. Initial channel bootstrap uses the release snapshot reviewed with the module; later automated upgrades can follow the configured live channel.
-  * **Supported unpinned channels:** `stable`, `latest`, `testing`, and `v1.36`. Explicitly set `rke2_version = ""` to follow a channel instead of the default exact-version pin.
+  * **Supported unpinned channels:** `stable`, `latest`, `testing`, `v1.36`, and `v1.37`. Explicitly set `rke2_version = ""` to follow a channel instead of the default exact-version pin.
+  * **Ingress ownership:** On RKE2 v1.36+, kube-hetzner sets `ingress-controller: [none]` in both bootstrap and managed server configuration. This disables the distribution's bundled ingress charts; `ingress_controller` still selects KH's controller. Older pinned server configuration stays unchanged. An explicit `control_planes_custom_config` override remains the operator's responsibility.
+  * **Gateway CRD ownership:** For a resolved initial RKE2 v1.37+ version, KH also disables the independent `rke2-gateway-api-crd` chart, including when no KH Gateway provider is enabled. `gateway_api_version` and KH's provider selection remain authoritative. This is based on the initial version, not a running version changed later by automated upgrades. Before changing an existing cluster that already installed the bundled chart, follow the [ownership handover guidance](upgrades.md#rke2-bundled-gateway-api-crds); do not blindly uninstall CRDs or downgrade their schema.
 
 * **`rke2_artifact_sha256` (Map of Strings, Optional):**
   * **Default:** `{}`.

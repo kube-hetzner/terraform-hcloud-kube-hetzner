@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Upgrade Notes
 
+- **Traefik default chart update (`41.7.0` -> `42.4.3`)**: The reviewed default Traefik chart updates from `41.7.0` (Proxy `v3.7.14`) to `42.4.3` (Proxy `v3.7.20`). Chart `42.4.3` requires Kubernetes `>= 1.30.0`, adds a 5-second graceful shutdown (`requestAcceptGraceTimeout: 5s`), and chart `42.3.1+` strictly rejects the removed legacy `service.type` key (custom `traefik_values` or `traefik_merge_values` must use `service.spec.type`). This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement. `traefik_image_tag` remains empty by default; operators wanting `v3.7.22` can explicitly set `traefik_image_tag = "v3.7.22"`. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v42.4.3#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) before upgrading.
+- **Provider lockfile refresh (`loafoe/ssh` `2.7.0` -> `2.9.0`)**: Existing deployments should run `terraform init -upgrade` (or `tofu init -upgrade`) when upgrading to `v3.3.0` so the provider lockfile updates to `loafoe/ssh` `2.9.0`. Upgrading `loafoe/ssh` also causes a harmless one-time replacement of the SSH kubeconfig-fetch resource (`ssh_sensitive_resource.kubeconfig`) and `local_sensitive_file.kubeconfig` with zero Hetzner Cloud infrastructure impact (#2307).
+- RKE2 v1.36+ server configuration now explicitly disables distribution-bundled ingress so it cannot compete with KH's selected controller. Existing v1.36+ configurations may require a managed server-config rollout; inspect the saved plan and use the serial upgrade procedure in [the upgrade guide](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/upgrades.md). The older pinned default remains unchanged. Explicit custom server-config overrides are not rewritten.
+- Resolved initial RKE2 v1.37+ configurations also disable the independent bundled Gateway API CRD chart, keeping KH's selected bundle/provider authoritative. If that chart is already installed, stop before rollout and verify the [CRD-retaining ownership handover](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/upgrades.md#rke2-bundled-gateway-api-crds); do not uninstall CRDs or silently downgrade a newer schema. Automated upgrades do not recompute this initial-version guard.
+
+### 🔒 Security
+
+- Updated the default Traefik Helm chart from `41.7.0` to `42.4.3` (Traefik Proxy `v3.7.20`), incorporating upstream security fixes from [`v3.7.15`](https://github.com/traefik/traefik/releases/tag/v3.7.15), [`v3.7.16`](https://github.com/traefik/traefik/releases/tag/v3.7.16), and [`v3.7.20`](https://github.com/traefik/traefik/releases/tag/v3.7.20) while preserving explicit user chart/image pins and the empty `traefik_image_tag` default.
+- Refreshed verified official SHA-256 digests for `v1.37.3+k3s1`, `v1.37.3+rke2r1`, `v1.36.7+k3s1`, and `v1.36.7+rke2r1`.
+
+### 🚀 New Features
+
+- Accept the `v1.37` channel for K3s and RKE2 without changing defaults; the new `v1.37` channel bootstraps on reviewed `v1.37.3+k3s1` / `v1.37.3+rke2r1` (#2294; thanks @steache).
+- Add `delete_protection` for `control_plane_nodepools` (default `false`) and per-node map-backed `nodes.<key>.delete_protection` overrides (default `null`, inheriting the pool value) on both `control_plane_nodepools` and `agent_nodepools` (#2315; thanks @DanielHons).
+- Add `ssh_use_private_network` to prefer Hetzner private-network IPs for Terraform SSH/provisioning from runners with private-network access. Default is off. API endpoints, Kubernetes advertise addresses, and control-plane config/SAN inputs keep their existing selection; opting in can replace the SSH kubeconfig-fetch resource when its host changes (not Cloud-server destruction) (#2297; thanks @krisztiansala).
+- Add opt-in `cluster_autoscaler_snapshot_selection = "latest"` to resolve the newest available OS/distro-labeled snapshot for each new autoscaled node. Rebuilds need no re-apply, but operators must vet snapshots before publishing matching labels and retain known-good images for rollback. No matching snapshot still fails scale-up. Default `"id"` behavior is unchanged; static nodes continue to use numeric plan-time IDs. In `"latest"` mode, the shared Leap Micro lookup filters to available images and can change the numeric image selected for new static nodes sharing the autoscaler's OS/architecture. Existing static servers ignore image changes (#2295; thanks @knuurr).
+- Add `enable_ipv4_only_coredns_aaaa_filter` (default `true`) for K3s and RKE2. Set `false` to skip filter installation and its CoreDNS restart on IPv4-only clusters. Existing filters remain unchanged, and IPv6 clusters continue to skip the filter (#2320; thanks @acschm1d).
+
+### 🔧 Changes
+
+- Bumped the `loafoe/ssh` provider constraint from `2.7.0` to `2.9.0` (#2307).
+
+### 🐛 Bug Fixes
+
+- Suppress RKE2 v1.36+ bundled ingress in both first-server bootstrap and managed control-plane configuration, including when KH uses another controller or none (#2294).
+- Suppress RKE2 v1.37+ standalone bundled Gateway CRDs without changing older/1.36 server YAML, KH Gateway provider selection, explicit CRD pins, or custom server-config precedence (#2294).
+
+## [3.2.2] - 2026-12-15
+
+### ⚠️ Upgrade Notes
+
 - **Traefik default chart security refresh**: The reviewed default Traefik chart updates from `41.0.1` (Proxy `v3.7.5`) to `41.7.0` (Proxy `v3.7.14`). Explicit chart/image pins and custom Helm image values are unchanged and should be reviewed separately. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing/Gateway setups. This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement.
 - **Traefik v40+ `service.spec.type` schema**: Traefik chart v40+ uses `service.spec.type`; custom `traefik_values` or `traefik_merge_values` must use the chart-native path, while earlier chart pins still use `service.type` (#2296, #2319).
 - **Single-network Tailscale clusters using the #2303 CCM workaround**: Single-network Tailscale clusters (`network_scope = "primary"` across all active pools) now enable Hetzner CCM networking and attach the managed ingress load balancer to the primary network automatically. If you previously added `hetzner_ccm_merge_values` to enable `networking.enabled: true`, remove that override; if CCM already attached your ingress load balancer to the primary network outside Terraform, import `module.<name>.hcloud_load_balancer_network.cluster[0]` before applying (#2303).

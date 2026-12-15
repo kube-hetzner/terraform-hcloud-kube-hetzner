@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import render_harness as render
 
 
-DEFAULT_CHART_VERSION = "41.7.0"
-CHART_VERSIONS = ("34.5.0", "39.0.8", "40.0.0", "41.0.1", "41.5.0", "41.6.0", DEFAULT_CHART_VERSION)
+DEFAULT_CHART_VERSION = "42.4.3"
+CHART_VERSIONS = ("34.5.0", "39.0.8", "40.0.0", "41.0.1", "41.5.0", "41.6.0", "41.7.0", DEFAULT_CHART_VERSION)
 
 
 def version_configuration(repo: Path) -> str:
@@ -120,11 +120,25 @@ def check_helm(chart: Path, values: str, modern: bool, root: Path,
         assert changed["metadata"] == initial["metadata"]
         assert changed["spec"]["ports"] == initial["spec"]["ports"]
     if modern:
-        # The old key is schema-valid but ignored: a default-LB test alone misses it.
+        # Chart 40.0..42.3.0 silently ignore legacy service.type; 42.3.1+ rejects it in schema.
         document = yaml.safe_load(values)
         document["service"]["type"] = "ClusterIP"
-        ignored = service(yaml.safe_dump(document))
-        assert ignored["spec"]["type"] == "LoadBalancer", ignored
+        path = root / f"legacy-service-type-{chart.stem}.yaml"
+        path.write_text(yaml.safe_dump(document))
+        result = subprocess.run(
+            ["helm", "template", "traefik", str(chart), "--namespace", "traefik",
+             "--kube-version", "1.32.0", "--show-only", "templates/service.yaml",
+             "--values", str(path)], env=env, text=True, capture_output=True,
+        )
+        if result.returncode == 0:
+            documents = list(yaml.load_all(result.stdout, Loader=UniqueKeysLoader))
+            services = [doc for doc in documents if isinstance(doc, dict) and doc.get("kind") == "Service"]
+            assert len(services) == 1 and services[0]["spec"]["type"] == "LoadBalancer", services
+        else:
+            combined = (result.stdout + result.stderr).lower()
+            assert "service" in combined and (
+                "schema" in combined or "additional properties" in combined or "values don't meet" in combined
+            ), result.stdout + result.stderr
     print(f"PASS {chart.name}: Helm schema, unique keys, LB/ClusterIP/NodePort semantics")
 
 
@@ -142,10 +156,10 @@ def check_security_default(charts: Path, rendered: dict[str, str], root: Path,
 
     chart = charts / f"traefik-{DEFAULT_CHART_VERSION}.tgz"
     metadata = yaml.safe_load(subprocess.check_output(["helm", "show", "chart", str(chart)], env=env))
-    assert metadata["version"] == DEFAULT_CHART_VERSION and metadata["appVersion"] == "v3.7.14"
-    for kube_version in ("1.25.0", "1.37.0"):
+    assert metadata["version"] == DEFAULT_CHART_VERSION and metadata["appVersion"] == "v3.7.20"
+    for kube_version in ("1.30.0", "1.37.0"):
         objects = {}
-        for version, tag in (("41.0.1", "v3.7.5"), (DEFAULT_CHART_VERSION, "v3.7.14")):
+        for version, tag in (("41.7.0", "v3.7.14"), (DEFAULT_CHART_VERSION, "v3.7.20")):
             manifest = run_helm(charts / f"traefik-{version}.tgz", rendered[version], root, env,
                                 service_only=False, kube_version=kube_version)
             documents = [doc for doc in yaml.safe_load_all(manifest) if doc]
@@ -153,12 +167,20 @@ def check_security_default(charts: Path, rendered: dict[str, str], root: Path,
             containers = deployment["spec"]["template"]["spec"]["containers"]
             assert len(containers) == 1 and containers[0]["image"] == f"docker.io/traefik:{tag}"
             assert any(doc["kind"] == "PodDisruptionBudget" for doc in documents)
-            # Compare every other field, not just the Service or a selected spec.
+            # Normalize expected chart-42 changes (image tag and 5s graceful shutdown args) and verify everything else matches.
             containers[0]["image"] = "docker.io/traefik:VERSION"
+            if version == DEFAULT_CHART_VERSION:
+                expected_grace = [
+                    "--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=5s",
+                    "--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=5s",
+                ]
+                for flag in expected_grace:
+                    assert flag in containers[0]["args"], f"Missing expected graceful shutdown arg {flag}"
+                containers[0]["args"] = [arg for arg in containers[0]["args"] if arg not in expected_grace]
             objects[version] = {f'{doc["kind"]}/{doc["metadata"]["name"]}': without_version_labels(doc)
                                 for doc in documents}
-        assert objects["41.0.1"] == objects[DEFAULT_CHART_VERSION], objects
-        print(f"PASS Kubernetes {kube_version}: full default render changes only image/chart-version labels")
+        assert objects["41.7.0"] == objects[DEFAULT_CHART_VERSION], objects
+        print(f"PASS Kubernetes {kube_version}: full default render changes only image, chart labels, and 5s graceful shutdown args")
 
 
 def main() -> None:
@@ -205,9 +227,9 @@ def main() -> None:
                  ("v40.0.0", "v40.0.0"), ("40.0.0-rc.1", "40.0.0-rc.1")]
         cases.extend((version, version) for version in CHART_VERSIONS)
         cases = [(requested, resolved, "") for requested, resolved in cases]
-        cases.extend([(None, DEFAULT_CHART_VERSION, "v3.7.5"),
-                      (None, DEFAULT_CHART_VERSION, "v3.7.14"),
-                      ("41.0.1", "41.0.1", "v3.7.5"),
+        cases.extend([(None, DEFAULT_CHART_VERSION, "v3.7.14"),
+                      (None, DEFAULT_CHART_VERSION, "v3.7.20"),
+                      ("41.7.0", "41.7.0", "v3.7.14"),
                       ("39.0.8", "39.0.8", "v3.3.5")])
         rendered = {}
         image_pins = []
