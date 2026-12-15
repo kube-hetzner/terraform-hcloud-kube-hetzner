@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Accept the `v1.37` channel for K3s and RKE2 without changing defaults (#2294; thanks @steache).
 - Add `ssh_use_private_network` to prefer Hetzner private-network IPs for Terraform SSH/provisioning from runners with private-network access. Default is off. API endpoints, Kubernetes advertise addresses, and control-plane config/SAN inputs keep their existing selection; opting in can replace the SSH kubeconfig-fetch resource when its host changes (not Cloud-server destruction) (#2297; thanks @krisztiansala).
+- Add `cluster_autoscaler_snapshot_selection = "latest"` so the Cluster Autoscaler resolves the newest distro-labeled OS snapshot at server-creation time instead of a plan-time ID. Rebuilt snapshots no longer need a re-apply, and deleting the pinned snapshot no longer breaks scale-up. Default `"id"` keeps current behavior (#2295; thanks @knuurr).
 
 ### 🐛 Bug Fixes
 
