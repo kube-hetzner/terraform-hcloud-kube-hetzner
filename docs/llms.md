@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.2.2"
+  # version = "3.3.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.2.2"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.3.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.2.2"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.3.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -467,6 +467,9 @@ The subsequent sections on `control_plane_nodepools` and `agent_nodepools` are e
     * **`backups` (Boolean, Optional):**
       * Default: `false`.
       * If `true`, enables Hetzner's automated server backup service for nodes in this pool. This incurs additional cost per server.
+    * **`delete_protection` (Boolean, Optional):**
+      * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
+      * If `true`, enables Hetzner API delete and rebuild protection on static control-plane servers. Disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
     * **`enable_public_ipv4` (Boolean, Optional) / `enable_public_ipv6` (Boolean, Optional):**
       * Default: `true` for both.
       * If `false`, disables the public IPv4 or IPv6 interface on the server, respectively.
@@ -586,9 +589,9 @@ The example shows three control plane nodepools, each with one node, in differen
       * Hetzner permits five Firewalls per server. The module-managed firewall uses one slot, so the combined global, nodepool, and node lists may contain at most four unique IDs.
       * If a standalone attachment already owns the relationship, use the state-only handoff in [Day-2 Operations](operations.md#handoff-an-existing-firewall-attachment) before applying this setting.
       * When both public interfaces are disabled, firewall IDs are intentionally not attached because Hetzner Cloud Firewalls apply only to public networking.
-    * **`delete_protection` (Boolean, Optional, specific to agent nodepools):**
-      * Default: `false`.
-      * If `true`, enables Hetzner API delete and rebuild protection on every static server in the nodepool. Current tested hcloud provider behavior rejects deletion while it remains enabled, so disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
+    * **`delete_protection` (Boolean, Optional, supported on both `control_plane_nodepools` and `agent_nodepools`):**
+      * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
+      * If `true`, enables Hetzner API delete and rebuild protection on every matching static server. Current tested hcloud provider behavior rejects deletion while it remains enabled, so disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
       * This is a provider/API safety control, not a backup, Terraform `prevent_destroy`, durable storage, or a guarantee that a full-stack destroy is atomic. Protect persistent data independently.
     * **`longhorn_volume_size` (Number, Optional, specific to agent nodepools if Longhorn is enabled):**
       * If `enable_longhorn = true` (a global module setting), this attribute can be added to an agent nodepool definition.
@@ -984,7 +987,7 @@ The example shows three control plane nodepools, each with one node, in differen
   #   volume        = true # Applies to volumes created for Longhorn via longhorn_volume_size
   # }
 
-  # Protect the nodes/servers themselves per agent nodepool (see agent_nodepools):
+  # Protect the nodes/servers themselves per control-plane or agent nodepool (or per-node via nodes.<key>.delete_protection):
   # delete_protection = true
 ```
 
@@ -996,7 +999,7 @@ The example shows three control plane nodepools, each with one node, in differen
     * `floating_ip = true`: Protects Hetzner Floating IPs (e.g., for egress nodepools).
     * `load_balancer = true`: Protects the Hetzner Load Balancer.
     * `volume = true`: Protects Hetzner Volumes (e.g., those created if `longhorn_volume_size` is used in an agent nodepool).
-  * **Note:** This variable does *not* cover the nodes/servers. To protect servers, set `delete_protection = true` on the relevant `agent_nodepools` entry.
+  * **Note:** This variable does *not* cover the nodes/servers. To protect servers, set `delete_protection = true` on the relevant `control_plane_nodepools` or `agent_nodepools` entry (or override per node with `nodes.<key>.delete_protection`).
   * **Benefit:** Adds an extra safety layer against accidental deletions.
 
 ```terraform
@@ -1333,7 +1336,7 @@ Excellent! Let's continue our meticulous dissection.
 ```
 
 * **`traefik_image_tag` (String, Optional, specific to `ingress_controller = "traefik"`):**
-  * **Default:** `""` (empty string), which uses the selected chart's `appVersion`. The reviewed chart default `41.7.0` uses `v3.7.14`, including the [current upstream security fixes](https://github.com/traefik/traefik/releases/tag/v3.7.14).
+  * **Default:** `""` (empty string), which uses the selected chart's `appVersion`. The reviewed chart default `42.4.3` uses `v3.7.20`, including the [current upstream security fixes](https://github.com/traefik/traefik/releases/tag/v3.7.20). Operators who want `v3.7.22` may explicitly set `traefik_image_tag = "v3.7.22"`.
   * **Purpose:** Allows you to pin the Traefik Proxy container image independently of the chart. Explicit chart/image pins and custom Helm `image.tag`/`image.digest` values are preserved, so those operators must review their effective image separately; changing the module default does not secure a pinned vulnerable image.
   * **Benefit:** Ensures version stability and allows controlled upgrades of Traefik.
 
@@ -2230,6 +2233,16 @@ Locked and loaded! Let's continue the detailed exploration.
   * **Kubernetes Limit:** "The number of different DNS servers is limited to 3 by Kubernetes itself" (actually, by the underlying Linux `resolv.conf` behavior, which typically only uses the first few).
   * **Recommendation:** Using a mix of reliable IPv4 and IPv6 DNS servers from different providers can improve DNS resolution robustness. Hetzner's own DNS servers are also a good choice as they are geographically close.
 
+```terraform
+  # Suppress CoreDNS AAAA answers on IPv4-only clusters (default: true).
+  # enable_ipv4_only_coredns_aaaa_filter = false
+```
+
+* **`enable_ipv4_only_coredns_aaaa_filter` (Boolean, Optional):**
+  * **Default:** `true`.
+  * **Purpose:** Suppresses CoreDNS `AAAA` answers on IPv4-only clusters for both K3s and RKE2.
+  * **Behavior:** Setting `false` skips filter installation and its CoreDNS restart before and after Kustomize, but does not remove a pre-existing filter. IPv6-enabled clusters always skip this filter.
+
 ---
 
 **Section 2.19: Control Plane Accessibility and Kubeconfig Options**
@@ -2764,12 +2777,12 @@ image:
 ```terraform
   # Unset uses the reviewed module default. Explicit pins are preserved.
   # See https://github.com/traefik/traefik-helm-chart/releases for the available versions.
-  # traefik_version = "41.7.0"
+  # traefik_version = "42.4.3"
 ```
 
 * **`traefik_version` (String, Optional, specific to `ingress_controller = "traefik"`):**
   * **Purpose:** Allows pinning the Traefik *Helm chart version* itself, distinct from `traefik_image_tag` which pins the container image version. Helm chart versions can change structure, available values, etc., independently of the application image version.
-  * **Upgrade:** Chart `41.7.0` is the first major-41 release using Traefik `v3.7.14`; `v3.7.13` still has subsequently disclosed vulnerabilities. Review the chart's [CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and the [application migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing, Gateway/Ingress-NGINX names and route precedence. A default chart change replays addon orchestration/readiness; review the saved populated-state plan before rollout. Custom values remain chart-native and are not translated.
+  * **Upgrade:** Reviewed default chart `42.4.3` uses Traefik Proxy `v3.7.20` (requires Kubernetes `>= 1.30.0` and adds a 5s graceful shutdown via `requestAcceptGraceTimeout: 5s`). Chart `42.3.1+` strictly rejects the removed `service.type` key, so custom `traefik_values` or `traefik_merge_values` must use `service.spec.type`. `traefik_image_tag` remains empty by default (operators may explicitly set `traefik_image_tag = "v3.7.22"` if desired). Review the chart's [CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v42.4.3#upgrading) and the [application migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing, Gateway/Ingress-NGINX names and route precedence. A default chart change replays addon orchestration/readiness; review the saved populated-state plan before rollout. Custom values remain chart-native and are not translated.
 
 ```terraform
   # Traefik, all Traefik helm values can be found at https://github.com/traefik/traefik-helm-chart/blob/master/traefik/values.yaml

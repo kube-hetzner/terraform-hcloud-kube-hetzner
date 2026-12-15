@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.2.2"
+  # version = "3.3.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -166,6 +166,7 @@ module "kube-hetzner" {
   # # tailscale_control_plane_auth_key = var.tailscale_control_plane_auth_key
   # # tailscale_agent_auth_key         = var.tailscale_agent_auth_key
   # # tailscale_autoscaler_auth_key    = var.tailscale_autoscaler_auth_key
+  # # tailscale_oauth_client_secret    = var.tailscale_oauth_client_secret # when auth.mode = "oauth_client_secret"
   # tailscale_node_transport = {
   #   bootstrap_mode  = "cloud_init"
   #   magicdns_domain = "example-tailnet.ts.net"
@@ -288,6 +289,10 @@ module "kube-hetzner" {
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
 
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
+
       # To disable public ips (default: false)
       # WARNING: If both values are set to "true", your server will only be accessible via a private network. Make sure you have followed
       # the instructions regarding this type of setup in README.md: "Use only private IPs in your cluster".
@@ -319,6 +324,10 @@ module "kube-hetzner" {
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
 
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
+
       # To disable public ips (default: false)
       # WARNING: If both values are set to "true", your server will only be accessible via a private network. Make sure you have followed
       # the instructions regarding this type of setup in README.md: "Use only private IPs in your cluster".
@@ -340,6 +349,10 @@ module "kube-hetzner" {
 
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
+
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
 
       # To disable public ips (default: false)
       # WARNING: If both values are set to "true", your server will only be accessible via a private network. Make sure you have followed
@@ -378,6 +391,10 @@ module "kube-hetzner" {
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
 
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
+
       # Optionally pin this nodepool to pre-existing Primary IP IDs.
       # primary_ipv4_id = 123456
       # primary_ipv6_id = 123457
@@ -412,6 +429,10 @@ module "kube-hetzner" {
 
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
+
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
     },
     {
       name        = "storage",
@@ -435,6 +456,7 @@ module "kube-hetzner" {
       # longhorn_volume_size = 20
 
       # Protect every server in this nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
       # This enables Hetzner API delete and rebuild protection. Current hcloud provider
       # behavior rejects removal while protection is enabled, so disable it explicitly before
       # an intentional count decrease or destroy. This is not a backup or prevent_destroy.
@@ -458,6 +480,10 @@ module "kube-hetzner" {
 
       # Enable automatic backups via Hetzner (default: false)
       # backups = true
+
+      # Protect every server in this control-plane nodepool from accidental deletion (default: false).
+      # Can also be overridden per node in a `nodes` map via `nodes.<key>.delete_protection` (default: null, inherits pool value).
+      # delete_protection = true
     },
     # Egress nodepool useful to route egress traffic using Hetzner Floating IPs (https://docs.hetzner.com/cloud/floating-ips)
     # used with Cilium's Egress Gateway feature https://docs.cilium.io/en/stable/gettingstarted/egress-gateway/
@@ -503,6 +529,7 @@ module "kube-hetzner" {
           location = "fsn1"
           # os                        = "microos" # optional per-node override
           # extra_firewall_ids        = [234567]
+          # delete_protection         = true # optional per-node override (default: null, inherits pool value)
           labels = [
             "testing-labels=a1",
           ]
@@ -765,7 +792,7 @@ module "kube-hetzner" {
   # Current hcloud provider behavior rejects removal while protection is enabled. Disable
   # protection explicitly before an intentional destroy; do not treat it as a backup or
   # Terraform prevent_destroy replacement. See provider discussion #1206.
-  # To protect the nodes/servers themselves, use the per-nodepool "delete_protection" option on agent_nodepools above.
+  # To protect the nodes/servers themselves, use the per-nodepool "delete_protection" option (or per-node "nodes.<key>.delete_protection") on control_plane_nodepools and agent_nodepools above.
   # enable_delete_protection = {
   #   floating_ip   = true
   #   load_balancer = true
@@ -945,7 +972,8 @@ module "kube-hetzner" {
   # traefik_additional_options = ["--log.level=DEBUG", "--tracing=true"]
 
   # Empty uses the selected chart's appVersion, not a floating latest image.
-  # The reviewed chart default 41.7.0 uses v3.7.14. Explicit image/chart pins and
+  # The reviewed chart default 42.4.3 uses v3.7.20 (operators may explicitly set
+  # traefik_image_tag = "v3.7.22" if desired). Explicit image/chart pins and
   # custom Helm image values are preserved; review them separately for security updates.
   # traefik_image_tag = ""
 
@@ -1449,6 +1477,11 @@ module "kube-hetzner" {
     "2606:4700:4700::1111",
   ]
 
+  # Suppress CoreDNS AAAA answers on IPv4-only clusters (default: true).
+  # Set to false to skip installing the filter and its CoreDNS restart; does not remove an existing filter.
+  # IPv6-enabled clusters always skip this filter.
+  # enable_ipv4_only_coredns_aaaa_filter = false
+
   # When this is enabled, rather than the first node, all external traffic will be routed via a control-plane loadbalancer, allowing for high availability.
   # The default is false.
   # enable_control_plane_load_balancer = true
@@ -1769,8 +1802,11 @@ image:
   # If you want to pin a specific Traefik Helm chart version, set it below.
   # Unset uses the reviewed module default. Set "latest" or legacy "*" only if you intentionally want to float to the latest chart.
   # See https://github.com/traefik/traefik-helm-chart/releases for the available versions.
-  # traefik_version = "41.7.0"
-  # This default includes Traefik v3.7.14 security fixes. Older pins are not upgraded automatically.
+  # traefik_version = "42.4.3"
+  # Reviewed default 42.4.3 (Traefik Proxy v3.7.20) requires Kubernetes >= 1.30.0, adds a 5s graceful
+  # shutdown (requestAcceptGraceTimeout: 5s), and chart 42.3.1+ strictly rejects removed service.type
+  # (use service.spec.type: LoadBalancer). traefik_image_tag stays empty by default (you may set
+  # traefik_image_tag = "v3.7.22" if desired). Older pins are not upgraded automatically.
 
   # Traefik, all Traefik helm values can be found at https://github.com/traefik/traefik-helm-chart/blob/master/traefik/values.yaml
   # If you want to merge extra values into defaults (or traefik_values), use traefik_merge_values.

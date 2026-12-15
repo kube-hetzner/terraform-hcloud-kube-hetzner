@@ -171,6 +171,7 @@
 - `allow_inbound_icmp`
 - `enable_cert_manager`
 - `dns_servers`
+- `enable_ipv4_only_coredns_aaaa_filter`
 - `enable_control_plane_load_balancer`
 - `control_plane_load_balancer_type`
 - `control_plane_load_balancer_enable_public_network`
