@@ -189,6 +189,70 @@ def scenarios(external_network_id: str | None) -> list[Scenario]:
             expect_success=True,
         ),
         Scenario(
+            name="control-plane-nodepool-delete-protection-valid",
+            extra_module_hcl="",
+            expect_success=True,
+            expect_resource_values=(
+                (
+                    'module.kube_hetzner.module.control_planes["0-0-control-plane"].hcloud_server.server',
+                    {"delete_protection": True, "rebuild_protection": True},
+                ),
+            ),
+            control_plane_nodepools_hcl="""
+            control_plane_nodepools = [
+              {
+                name              = "control-plane"
+                server_type       = "cx23"
+                location          = "nbg1"
+                labels            = []
+                taints            = []
+                count             = 1
+                delete_protection = true
+              }
+            ]
+            """,
+        ),
+        Scenario(
+            name="control-plane-map-delete-protection-valid",
+            extra_module_hcl="",
+            expect_success=True,
+            expect_resource_values=(
+                (
+                    'module.kube_hetzner.module.control_planes["0-0-control-plane"].hcloud_server.server',
+                    {"delete_protection": True, "rebuild_protection": True},
+                ),
+                (
+                    'module.kube_hetzner.module.control_planes["0-1-control-plane"].hcloud_server.server',
+                    {"delete_protection": False, "rebuild_protection": False},
+                ),
+                (
+                    'module.kube_hetzner.module.control_planes["0-2-control-plane"].hcloud_server.server',
+                    {"delete_protection": True, "rebuild_protection": True},
+                ),
+            ),
+            control_plane_nodepools_hcl="""
+            control_plane_nodepools = [
+              {
+                name              = "control-plane"
+                server_type       = "cx23"
+                location          = "nbg1"
+                labels            = []
+                taints            = []
+                delete_protection = true
+                nodes = {
+                  "0" = {}
+                  "1" = {
+                    delete_protection = false
+                  }
+                  "2" = {
+                    delete_protection = true
+                  }
+                }
+              }
+            ]
+            """,
+        ),
+        Scenario(
             name="agent-nodepool-delete-protection-valid",
             extra_module_hcl="",
             expect_success=True,

@@ -3000,6 +3000,49 @@ def run_shell_checks(scratch: TerraformScratch) -> None:
         bash_syntax_check(name, script)
 
 
+def assert_control_plane_delete_protection_contract() -> None:
+    cp_tf = (REPO_ROOT / "control_planes.tf").read_text(encoding="utf-8")
+    cp_block_start = cp_tf.index('module "control_planes" {')
+    cp_block_end = cp_tf.index("\n}\n", cp_block_start)
+    cp_block = cp_tf[cp_block_start:cp_block_end]
+    if "delete_protection" not in cp_block or "each.value.delete_protection" not in cp_block:
+        fail("control_plane delete_protection", 'module "control_planes" must pass delete_protection = each.value.delete_protection')
+
+    locals_src = LOCALS_TF.read_text(encoding="utf-8")
+    for block_name in (
+        "control_plane_nodes_from_integer_counts",
+        "control_plane_nodes_from_maps_for_counts",
+        "agent_nodes_from_integer_counts",
+        "agent_nodes_from_maps_for_counts",
+    ):
+        start = locals_src.index(f"  {block_name} =")
+        end = locals_src.index("  ]...)", start)
+        block = locals_src[start:end]
+        if "delete_protection : coalesce(nodepool_obj.delete_protection, false)" not in block:
+            fail("control_plane delete_protection", f"{block_name} missing coalesce(nodepool_obj.delete_protection, false)")
+
+    vars_src = VARIABLES_TF.read_text(encoding="utf-8")
+    cp_var_start = vars_src.index('variable "control_plane_nodepools"')
+    cp_var_end = vars_src.index("\nvariable ", cp_var_start + 1)
+    cp_var = vars_src[cp_var_start:cp_var_end]
+    if "delete_protection     = optional(bool, false)" not in cp_var:
+        fail("control_plane delete_protection", "control_plane_nodepools must declare pool-level delete_protection = optional(bool, false)")
+    if "nodes = optional(map(object({" not in cp_var:
+        fail("control_plane delete_protection", "control_plane_nodepools nodes map not found")
+    cp_nodes_section = cp_var[cp_var.index("nodes = optional(map(object({"):]
+    if "delete_protection     = optional(bool, null)" not in cp_nodes_section:
+        fail("control_plane delete_protection", "control_plane_nodepools.nodes must declare delete_protection = optional(bool, null)")
+
+    agent_var_start = vars_src.index('variable "agent_nodepools"')
+    agent_var_end = vars_src.index("\nvariable ", agent_var_start + 1)
+    agent_var = vars_src[agent_var_start:agent_var_end]
+    agent_nodes_section = agent_var[agent_var.index("nodes = optional(map(object({"):]
+    if "delete_protection         = optional(bool, null)" not in agent_nodes_section:
+        fail("control_plane delete_protection", "agent_nodepools.nodes must declare delete_protection = optional(bool, null)")
+
+    print_pass("control_plane delete_protection", "pool default (false) and per-node map override wired symmetrically for control planes and agents")
+
+
 def run_coredns_aaaa_filter_checks() -> None:
     """Evaluate the four production guards with the actual input declaration."""
     flag = "enable_ipv4_only_coredns_aaaa_filter"
@@ -3155,6 +3198,7 @@ def main() -> int:
         run_autoscaler_overlay_node_ip_checks()
         run_autoscaler_manifest_checks(scratch)
         run_kubeconfig_checks(scratch)
+        assert_control_plane_delete_protection_contract()
         run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
     except HarnessFailure as exc:
