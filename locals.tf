@@ -3435,6 +3435,9 @@ kured_options = merge({
   "reboot-sentinel" : "/sentinel/reboot-required"
 }, var.kured_options)
 kured_reboot_sentinel = lookup(local.kured_options, "reboot-sentinel", "/sentinel/reboot-required")
+# The kured DaemonSet mounts the host /var/run at /sentinel, so node-side
+# scripts must write the host path of the sentinel.
+kured_reboot_sentinel_host = startswith(local.kured_reboot_sentinel, "/sentinel/") ? "/var/run/${trimprefix(local.kured_reboot_sentinel, "/sentinel/")}" : local.kured_reboot_sentinel
 
 k3s_registries_update_script = <<EOF
 DATE=`date +%Y-%m-%d_%H-%M-%S`
@@ -3566,7 +3569,7 @@ ${local.secrets_encryption_install_script}
 restart_or_signal_update() {
   SERVICE_NAME="$1"
   if ${var.kubernetes_config_updates_use_kured_sentinel}; then
-    SENTINEL="${local.kured_reboot_sentinel}"
+    SENTINEL="${local.kured_reboot_sentinel_host}"
     mkdir -p "$(dirname "$SENTINEL")"
     touch "$SENTINEL"
     echo "Triggered Kured reboot sentinel at $SENTINEL instead of restarting $SERVICE_NAME"
@@ -3755,7 +3758,7 @@ ${local.secrets_encryption_install_script}
 restart_or_signal_update() {
   SERVICE_NAME="$1"
   if ${var.kubernetes_config_updates_use_kured_sentinel}; then
-    SENTINEL="${local.kured_reboot_sentinel}"
+    SENTINEL="${local.kured_reboot_sentinel_host}"
     mkdir -p "$(dirname "$SENTINEL")"
     touch "$SENTINEL"
     echo "Triggered Kured reboot sentinel at $SENTINEL instead of restarting $SERVICE_NAME"

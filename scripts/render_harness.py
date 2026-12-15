@@ -883,6 +883,30 @@ done
     )
 
 
+def assert_kured_sentinel_host_path_contract(scratch: TerraformScratch) -> None:
+    """Config updates must touch the host path that the kured pod mounts at /sentinel."""
+
+    label = "Kured sentinel host path"
+    locals_source = LOCALS_TF.read_text(encoding="utf-8")
+    if locals_source.count('SENTINEL="${local.kured_reboot_sentinel_host}"') != 2:
+        fail(label, "k3s and RKE2 config update scripts must both use the host sentinel path")
+    match = re.search(r"^\s*kured_reboot_sentinel_host\s*=\s*(.+)$", locals_source, re.MULTILINE)
+    if not match:
+        fail(label, "kured_reboot_sentinel_host local not found")
+    cases = (
+        ("/sentinel/reboot-required", "/var/run/reboot-required"),
+        ("/sentinel/custom/reboot", "/var/run/custom/reboot"),
+        ("/run/custom-reboot-required", "/run/custom-reboot-required"),
+    )
+    for sentinel, expected in cases:
+        expression = match.group(1).replace("local.kured_reboot_sentinel", hcl_string(sentinel))
+        actual = json.loads(json.loads(scratch.console(f"jsonencode({expression})")))
+        if actual != expected:
+            fail(label, f"{sentinel!r} mapped to {actual!r}, expected {expected!r}")
+
+    print_pass(label, "pod sentinel paths under /sentinel map to the host /var/run mount")
+
+
 def assert_opensuse_ssh_cloudinit_contract() -> None:
     """Protect the openSUSE SSH/PAM fix from regressing silently."""
 
@@ -1178,7 +1202,7 @@ def base_render_vars() -> dict[str, Any]:
         "ingress_replica_count": 2,
         "kubernetes_distribution": "k3s",
         "kubectl_cli": "kubectl",
-        "kured_reboot_sentinel": "/sentinel/reboot-required",
+        "kured_reboot_sentinel_host": "/var/run/reboot-required",
         "load_balancer_name": "render-harness-nginx",
         "multinetwork_overlay_enabled": False,
         "multinetwork_transport_ipv4_enabled": False,
@@ -2853,6 +2877,7 @@ def main() -> int:
         assert_calico_kustomization_contract()
         assert_secrets_encryption_lifecycle_contract()
         assert_config_update_bootstrap_contract(scratch)
+        assert_kured_sentinel_host_path_contract(scratch)
         assert_opensuse_ssh_cloudinit_contract()
         assert_baked_selinux_package_contract()
         assert_kubernetes_artifact_architecture_contract()
