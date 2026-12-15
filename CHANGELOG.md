@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Traefik default chart security refresh**: The reviewed default Traefik chart updates from `41.0.1` (Proxy `v3.7.5`) to `41.7.0` (Proxy `v3.7.14`). Explicit chart/image pins and custom Helm image values are unchanged and should be reviewed separately. Review [chart CRD upgrade instructions](https://github.com/traefik/traefik-helm-chart/tree/v41.7.0#upgrading) and [Traefik migration notes](https://doc.traefik.io/traefik/v3.7/migrate/v3/) for custom routing/Gateway setups. This update causes expected operational `terraform_data` replays (`kustomization`/`rke2_kustomization` and `post_install_readiness`) with zero HCloud infrastructure replacement.
 - **Traefik v40+ `service.spec.type` schema**: Traefik chart v40+ uses `service.spec.type`; custom `traefik_values` or `traefik_merge_values` must use the chart-native path, while earlier chart pins still use `service.type` (#2296, #2319).
+- **Single-network Tailscale clusters using the #2303 CCM workaround**: Single-network Tailscale clusters (`network_scope = "primary"` across all active pools) now enable Hetzner CCM networking and attach the managed ingress load balancer to the primary network automatically. If you previously added `hetzner_ccm_merge_values` to enable `networking.enabled: true`, remove that override; if CCM already attached your ingress load balancer to the primary network outside Terraform, import `hcloud_load_balancer_network.cluster[0]` before applying (#2303).
 - **Redundant NAT pairs**: Existing redundant NAT pairs replay readiness and reconciliation because the rendered cloud-init hash changes. Reconciliation restarts keepalived, and both routers can restart concurrently during a normal apply; review a saved populated-state plan and use a controlled one-router-at-a-time maintenance window when upgrading redundant NAT pairs (Refs #2282).
 
 ### 🔒 Security
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Bug Fixes
 
+- Enabled Hetzner CCM networking (`HCLOUD_NETWORK`) and private-IP ingress load-balancer targets for single-network Tailscale clusters (`network_scope = "primary"` on all active nodepools), fixing control planes remaining stuck with `node.cloudprovider.kubernetes.io/uninitialized` and ingress LB health checks timing out against closed public firewalls; multinetwork Tailscale and `cilium_public_overlay` remain split (#2303).
 - Selected Traefik's `service.spec.type` values path for chart v40+ (and `latest`/`*`) while preserving `service.type` for earlier pins (#2296, #2319; thanks @loxy and @acschm1d).
 
 - With `kubernetes_config_updates_use_kured_sentinel = true`, config updates now touch the kured sentinel on the host (`/var/run/reboot-required` by default) instead of the path inside the kured pod, so kured sees it and reboots the node (#2321, #2322; thanks @nikolaszimmermann).

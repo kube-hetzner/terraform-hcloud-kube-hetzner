@@ -907,6 +907,70 @@ def assert_kured_sentinel_host_path_contract(scratch: TerraformScratch) -> None:
     print_pass(label, "pod sentinel paths under /sentinel map to the host /var/run mount")
 
 
+def assert_tailscale_single_network_ccm_contract(scratch: TerraformScratch) -> None:
+    """Single-network Tailscale clusters must keep CCM networking and private LB targets enabled."""
+
+    label = "Tailscale single-network CCM/LB contract"
+    locals_source = LOCALS_TF.read_text(encoding="utf-8")
+    init_source = (REPO_ROOT / "init.tf").read_text(encoding="utf-8")
+    val_source = (REPO_ROOT / "validation-locals.tf").read_text(encoding="utf-8")
+
+    expected_locals = (
+        "multi_network_hcloud_split_enabled  = local.multinetwork_overlay_enabled || local.validation_tailscale_has_external_networks",
+        "hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.multi_network_hcloud_split_enabled",
+    )
+    for needle in expected_locals:
+        if normalize_hcl(needle) not in normalize_hcl(locals_source):
+            fail(label, f"locals.tf missing expected contract: {needle}")
+    if normalize_hcl("count = local.has_external_load_balancer || local.multi_network_hcloud_split_enabled ? 0 : 1") not in normalize_hcl(init_source):
+        fail(label, "init.tf hcloud_load_balancer_network must attach for single-network Tailscale clusters")
+    if normalize_hcl("use_private_ip = !local.multi_network_hcloud_split_enabled") not in normalize_hcl(init_source):
+        fail(label, "init.tf hcloud_load_balancer_target must use private IPs for single-network Tailscale clusters")
+    if "validation_tailscale_has_external_networks" not in val_source:
+        fail(label, "validation-locals.tf must compute validation_tailscale_has_external_networks")
+
+    ccm_tpl = scratch.write_template("hetzner_ccm_tailscale", extract_heredoc("hetzner_ccm_values_default"))
+    traefik_tpl = scratch.write_template("traefik_tailscale", extract_heredoc("traefik_values_default"))
+
+    # Single-network Tailscale: cross_network_transport_enabled=true, split=false, ccm_networking=true
+    single_override = (
+        "merge(local.render_vars, { local = merge(local.render_vars.local, {"
+        " cross_network_transport_enabled = true,"
+        " multi_network_hcloud_split_enabled = false,"
+        " hetzner_ccm_networking_enabled = true"
+        " }) })"
+    )
+    single_ccm = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(ccm_tpl)}, {single_override})))")))
+    if single_ccm["networking"]["enabled"] is not True:
+        fail(label, f"single-network Tailscale CCM networking must be enabled, got {single_ccm['networking']!r}")
+    if single_ccm["env"]["HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP"]["value"] != "true":
+        fail(label, "single-network Tailscale CCM must set HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP=true")
+    if single_ccm["env"].get("HCLOUD_NETWORK_ROUTES_ENABLED", {}).get("value") != "false":
+        fail(label, "single-network Tailscale CCM must keep HCLOUD_NETWORK_ROUTES_ENABLED=false")
+    single_traefik = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(traefik_tpl)}, {single_override})))")))
+    if single_traefik["service"]["annotations"]["load-balancer.hetzner.cloud/use-private-ip"] != "true":
+        fail(label, "single-network Tailscale Traefik must set load-balancer.hetzner.cloud/use-private-ip=true")
+
+    # Multinetwork Tailscale: cross_network_transport_enabled=true, split=true, ccm_networking=false
+    multi_override = (
+        "merge(local.render_vars, { local = merge(local.render_vars.local, {"
+        " cross_network_transport_enabled = true,"
+        " multi_network_hcloud_split_enabled = true,"
+        " hetzner_ccm_networking_enabled = false"
+        " }) })"
+    )
+    multi_ccm = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(ccm_tpl)}, {multi_override})))")))
+    if multi_ccm["networking"]["enabled"] is not False:
+        fail(label, f"multinetwork Tailscale CCM networking must stay disabled, got {multi_ccm['networking']!r}")
+    if multi_ccm["env"]["HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP"]["value"] != "false":
+        fail(label, "multinetwork Tailscale CCM must keep HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP=false")
+    multi_traefik = json.loads(json.loads(scratch.console(f"jsonencode(yamldecode(templatefile({hcl_string(traefik_tpl)}, {multi_override})))")))
+    if multi_traefik["service"]["annotations"]["load-balancer.hetzner.cloud/use-private-ip"] != "false":
+        fail(label, "multinetwork Tailscale Traefik must keep load-balancer.hetzner.cloud/use-private-ip=false")
+
+    print_pass(label, "single-network Tailscale keeps CCM networking and private LB targets; multinetwork stays split")
+
+
 def assert_opensuse_ssh_cloudinit_contract() -> None:
     """Protect the openSUSE SSH/PAM fix from regressing silently."""
 
@@ -1190,6 +1254,7 @@ def base_render_vars() -> dict[str, Any]:
         "control_plane_nodes": {"0-0-cp": {"name": "cp"}},
         "control_plane_service_name": "k3s",
         "cross_network_transport_enabled": False,
+        "multi_network_hcloud_split_enabled": False,
         "gateway_api_crds_enabled": True,
         "hetzner_ccm_instances_address_family": "ipv4",
         "hetzner_ccm_networking_enabled": True,
@@ -3002,6 +3067,7 @@ def main() -> int:
         assert_secrets_encryption_lifecycle_contract()
         assert_config_update_bootstrap_contract(scratch)
         assert_kured_sentinel_host_path_contract(scratch)
+        assert_tailscale_single_network_ccm_contract(scratch)
         assert_opensuse_ssh_cloudinit_contract()
         assert_baked_selinux_package_contract()
         assert_kubernetes_artifact_architecture_contract()

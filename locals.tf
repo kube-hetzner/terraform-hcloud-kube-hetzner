@@ -279,6 +279,7 @@ EOT
   # k3s endpoint used for agent registration, respects control_plane_endpoint override
   multinetwork_overlay_enabled        = var.multinetwork_mode == "cilium_public_overlay"
   cross_network_transport_enabled     = local.multinetwork_overlay_enabled || local.node_transport_tailscale_enabled
+  multi_network_hcloud_split_enabled  = local.multinetwork_overlay_enabled || local.validation_tailscale_has_external_networks
   multinetwork_transport_ipv4_enabled = contains(["ipv4", "dualstack"], var.multinetwork_transport_ip_family)
   multinetwork_transport_ipv6_enabled = contains(["ipv6", "dualstack"], var.multinetwork_transport_ip_family)
   public_endpoint_ipv4_candidate      = !local.multinetwork_overlay_enabled || local.multinetwork_transport_ipv4_enabled
@@ -2554,7 +2555,7 @@ ${local.post_install_readiness_wait_deployment_commands}
 ${local.post_install_readiness_wait_helm_job_commands_300}
 EOT
 
-  hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.cross_network_transport_enabled
+  hetzner_ccm_networking_enabled       = local.cluster_has_ipv4 && !local.multi_network_hcloud_split_enabled
   hetzner_ccm_route_cluster_cidr       = local.cluster_ipv4_cidr_effective != null ? local.cluster_ipv4_cidr_effective : ""
   hetzner_ccm_instances_address_family = local.cluster_has_ipv6 ? (local.cluster_has_ipv4 ? "dualstack" : "ipv6") : "ipv4"
 
@@ -3122,7 +3123,7 @@ controller:
 %{else}
       "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-      "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+      "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
       "load-balancer.hetzner.cloud/disable-private-ingress": "true"
       "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
       "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"
@@ -3164,7 +3165,7 @@ env:
   HCLOUD_LOAD_BALANCERS_LOCATION:
     value: "${var.load_balancer_location}"
   HCLOUD_LOAD_BALANCERS_USE_PRIVATE_IP:
-    value: "${!local.cross_network_transport_enabled}"
+    value: "${!local.multi_network_hcloud_split_enabled}"
   HCLOUD_LOAD_BALANCERS_ENABLED:
     value: "${!local.using_klipper_lb}"
   HCLOUD_LOAD_BALANCERS_DISABLE_PRIVATE_INGRESS:
@@ -3239,7 +3240,7 @@ controller:
 %{else}
       "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-      "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+      "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
       "load-balancer.hetzner.cloud/disable-private-ingress": "true"
       "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
       "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"
@@ -3293,7 +3294,7 @@ service:
 %{else}
     "load-balancer.hetzner.cloud/name": "${local.load_balancer_name}"
 %{endif}
-    "load-balancer.hetzner.cloud/use-private-ip": "${!local.cross_network_transport_enabled}"
+    "load-balancer.hetzner.cloud/use-private-ip": "${!local.multi_network_hcloud_split_enabled}"
     "load-balancer.hetzner.cloud/disable-private-ingress": "true"
     "load-balancer.hetzner.cloud/disable-public-network": "${!var.load_balancer_enable_public_network}"
     "load-balancer.hetzner.cloud/ipv6-disabled": "${!var.load_balancer_enable_ipv6}"

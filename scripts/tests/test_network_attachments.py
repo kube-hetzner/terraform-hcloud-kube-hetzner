@@ -209,6 +209,19 @@ def main():
              "autoscaler_nodepools": [], "agent_nodepools": [static_pool(None, network_scope="external", network_id=123,
              nodes={"0": {"network_scope": "primary", "network_id": None}, "153": {}})]},
              {"0": 2, "123": 1})
+        plan("tailscale-single-network-counts-private-ingress-lb", {"node_transport_mode": "tailscale",
+             "ingress_controller": "traefik", "agent_nodepools": [static_pool(1, network_scope="primary")],
+             "autoscaler_nodepools": [autoscaler_pool(97, network_scope="primary")]},
+             {"0": 100})
+        plan("tailscale-single-network-ingress-lb-101-rejected", {"node_transport_mode": "tailscale",
+             "ingress_controller": "traefik", "agent_nodepools": [static_pool(1, network_scope="primary")],
+             "autoscaler_nodepools": [autoscaler_pool(98, network_scope="primary")]},
+             None, True)
+        plan("tailscale-multinetwork-omits-primary-ingress-lb", {"node_transport_mode": "tailscale",
+             "ingress_controller": "traefik", "agent_nodepools": [static_pool(1, network_scope="primary")],
+             "autoscaler_nodepools": [autoscaler_pool(98, network_scope="primary"),
+             autoscaler_pool(100, name="external", network_scope="external", network_id=123)]},
+             {"0": 100, "123": 100})
         print(f"PASS {args.cli}: {cases} production attachment plans; no HCloud credentials or calls")
 
 
