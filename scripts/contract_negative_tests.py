@@ -27,6 +27,7 @@ HCLOUD_TOKEN = (os.environ.get("HCLOUD_TOKEN", "").strip() or os.environ.get("TF
 TOKEN_MODE = len(HCLOUD_TOKEN) == 64
 PLUGIN_CACHE_DIR = Path.home() / ".terraform.d/plugin-cache"
 CLI_CONFIG_FILE = FIXTURE_DIR / ".terraform/contract-negative-tests.tfrc"
+_USE_DIRECT_REGISTRY = False
 # Short path: macOS AF_UNIX sun_path is limited to 104 bytes and the default
 # macOS tempdir (/var/folders/...) exceeds it, which broke provider RPC sockets.
 TERRAFORM_TMP_DIR = Path("/tmp") / f"kh-cnt-{os.getpid()}"
@@ -183,7 +184,7 @@ def ensure_cli_config() -> None:
     CLI_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     TERRAFORM_TMP_DIR.mkdir(parents=True, exist_ok=True)
     provider_mirror = PLUGIN_CACHE_DIR / "registry.terraform.io"
-    if not provider_mirror.exists():
+    if _USE_DIRECT_REGISTRY or not provider_mirror.exists():
         CLI_CONFIG_FILE.write_text("disable_checkpoint = true\n", encoding="utf-8")
         return
 
@@ -265,11 +266,19 @@ def provider_rpc_sockets_available() -> bool:
 
 
 def init_fixture() -> bool:
+    global _USE_DIRECT_REGISTRY
     result = run(["terraform", "init", "-backend=false", "-input=false"])
     if result.returncode == 0:
         print("PASS init: terraform init -backend=false completed")
         return True
     output = combined_output(result).strip()
+    if not _USE_DIRECT_REGISTRY and "no available releases match" in output:
+        _USE_DIRECT_REGISTRY = True
+        result = run(["terraform", "init", "-backend=false", "-upgrade", "-input=false"])
+        if result.returncode == 0:
+            print("PASS init: terraform init -backend=false completed (direct registry fallback)")
+            return True
+        output = combined_output(result).strip()
     print("FAIL init: terraform init -backend=false failed")
     print(output)
     return False
