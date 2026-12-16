@@ -111,7 +111,7 @@ jobs:
           python3 scripts/tests/test_network_attachments.py --cli terraform
 
       - name: Setup uv for isolated SSH routing test dependencies
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Test SSH connection routing (provider-free)
         run: |
