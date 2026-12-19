@@ -268,7 +268,7 @@ write_files:
           and (split(".") | all(.[]; tonumber <= 255));
         .servers | select(type == "array")
         | select(all(.[]; type == "object"
-            and (.id | type) == "number" and .id > 0 and .id <= 9007199254740991 and (.id | floor) == .id
+            and (.id | type) == "number" and .id > 0 and .id <= 9007199254740991 and (.id | floor) == .id and (.id | tostring | test("^[1-9][0-9]*$"))
             and (.private_net | type) == "array"
             and all(.private_net[]; type == "object" and (.network | type) == "number"
               and (.alias_ips | type) == "array" and all(.alias_ips[]; ipv4))))

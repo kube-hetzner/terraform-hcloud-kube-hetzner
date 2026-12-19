@@ -9,9 +9,8 @@ write_files:
   permissions: "0600"
 
 ${cloudinit_write_files_common}
-%{~ if length(cloudinit_write_files_extra) > 0 ~}
-${yamlencode(cloudinit_write_files_extra)}
-%{~ endif ~}
+%{ if length(cloudinit_write_files_extra) > 0 ~}
+${yamlencode(cloudinit_write_files_extra)}%{ endif ~}
 
 %{ if os == "leapmicro" ~}
 - path: /usr/local/bin/apply-k8s-selinux-policy.sh
@@ -377,9 +376,8 @@ ${indent(2, "\n${chomp(tailscale_bootstrap_script)}")}
   systemctl enable --now zram.service
 %{endif~}
 
-%{~ if length(cloudinit_runcmd_extra) > 0 ~}
-${yamlencode(cloudinit_runcmd_extra)}
-%{~ endif ~}
+%{ if length(cloudinit_runcmd_extra) > 0 ~}
+${yamlencode(cloudinit_runcmd_extra)}%{ endif ~}
 # Start the Kubernetes agent install script
 - ['/bin/bash', '/var/pre_install/install-k8s-agent.sh']
 # Restore transactional boot health checks after Kubernetes bootstrap. The

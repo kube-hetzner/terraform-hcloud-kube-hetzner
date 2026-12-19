@@ -107,7 +107,7 @@ locals {
     ? compact(var.nat_router.locations)
     : compact([
       var.nat_router.location,
-      try(var.nat_router.standby_location, "")
+      local.validation_nat_router_is_redundant ? try(var.nat_router.standby_location, "") : ""
     ])
   )
 
@@ -437,10 +437,12 @@ locals {
   ])
 
   validation_module_created_placement_group_count = (
-    local.control_plane_placement_compat_groups +
-    length(local.control_plane_groups) +
-    local.agent_placement_compat_groups +
-    length(local.agent_placement_groups) +
+    (var.enable_placement_groups ? (
+      local.control_plane_placement_compat_groups +
+      length(local.control_plane_groups) +
+      local.agent_placement_compat_groups +
+      length(local.agent_placement_groups)
+    ) : 0) +
     (var.nat_router != null && try(var.nat_router.enable_placement_group, false) ? 1 : 0)
   )
 }

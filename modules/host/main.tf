@@ -261,12 +261,19 @@ resource "terraform_data" "ssh_port_reconcile" {
       TARGET_PORTS="${join(" ", concat([var.ssh_port], var.ssh_additional_ports))}"
       CONF_FILE="/etc/ssh/sshd_config.d/kube-hetzner.conf"
       BACKUP_FILE=""
+      HAD_CONF=false
+
+      restore_conf() {
+        if [ "$HAD_CONF" = "true" ] && [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
+          mv -f "$BACKUP_FILE" "$CONF_FILE"
+        elif [ "$HAD_CONF" = "false" ]; then
+          rm -f "$CONF_FILE"
+        fi
+      }
 
       rollback() {
-        if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
-          mv -f "$BACKUP_FILE" "$CONF_FILE"
-          systemctl restart sshd || systemctl restart ssh || true
-        fi
+        restore_conf
+        systemctl restart sshd || systemctl restart ssh || true
       }
 
       if command -v semanage >/dev/null 2>&1; then
@@ -284,6 +291,7 @@ resource "terraform_data" "ssh_port_reconcile" {
 
       mkdir -p /etc/ssh/sshd_config.d
       if [ -f "$CONF_FILE" ]; then
+        HAD_CONF=true
         BACKUP_FILE="$(mktemp /tmp/kube-hetzner-sshd.conf.XXXXXX)"
         cp -p "$CONF_FILE" "$BACKUP_FILE"
       fi
@@ -305,8 +313,8 @@ resource "terraform_data" "ssh_port_reconcile" {
       chmod 0644 "$CONF_FILE"
 
       if ! sshd -t; then
-        echo "ERROR: sshd -t failed after updating $CONF_FILE; rolling back" >&2
-        rollback
+        echo "ERROR: sshd -t failed after updating $CONF_FILE; restoring previous config" >&2
+        restore_conf
         exit 1
       fi
 
@@ -320,7 +328,7 @@ resource "terraform_data" "ssh_port_reconcile" {
         for p in $TARGET_PORTS; do
           listening=false
           for _ in 1 2 3 4 5; do
-            if ss -tlnH | awk -v port="$p" '{ n = split($4, parts, ":"); if (parts[n] == port) found=1 } END { exit !found }'; then
+            if ss -tlnHp | awk -v port="$p" '{ n = split($4, parts, ":"); if (parts[n] == port && $0 ~ /users:\(\("(sshd|systemd)"/) found=1 } END { exit !found }'; then
               listening=true
               break
             fi

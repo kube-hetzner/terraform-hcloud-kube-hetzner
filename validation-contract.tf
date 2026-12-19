@@ -1094,7 +1094,7 @@ resource "terraform_data" "validation_contract" {
           try(length(local.rke2_reviewed_sha256[architecture]) == 64, false)
         ])
       )
-      error_message = "The reviewed RKE2 release selected for initial bootstrap does not publish artifacts for every active node architecture. Choose stable/latest, use only supported architectures, or set a custom exact rke2_version whose official release publishes the required assets. Dormant autoscaler pools with max_nodes = 0 do not require an artifact."
+      error_message = "The reviewed RKE2 release selected for initial bootstrap does not publish artifacts for every active node architecture. Choose stable/latest, use only supported architectures, or set a custom exact rke2_version or rke2_bootstrap_version whose official release publishes the required assets. Dormant autoscaler pools with max_nodes = 0 do not require an artifact."
     }
 
     # Moved from variable "system_upgrade_schedule_window" validation near variables.tf:2967.
