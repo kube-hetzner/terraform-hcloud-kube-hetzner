@@ -376,6 +376,7 @@ locals {
         size              = volume.size
         mount_path        = volume.mount_path
         filesystem        = volume.filesystem
+        format            = volume.format
         automount         = volume.automount
         name              = volume.name
         labels            = volume.labels
@@ -881,13 +882,16 @@ resource "hcloud_volume" "attached_control_plane_volume" {
   name              = coalesce(each.value.name, "${var.cluster_name}-cp-${module.control_planes[each.value.node_key].name}-vol-${each.value.volume_idx}")
   size              = each.value.size
   server_id         = module.control_planes[each.value.node_key].id
-  automount         = each.value.automount
-  format            = each.value.filesystem
+  automount         = each.value.format ? each.value.automount : false
+  format            = each.value.format ? each.value.filesystem : null
   delete_protection = coalesce(each.value.delete_protection, var.enable_delete_protection.volume)
 }
 
 resource "terraform_data" "configure_attached_control_plane_volume" {
-  for_each = local.attached_control_plane_volumes
+  for_each = {
+    for k, v in local.attached_control_plane_volumes : k => v
+    if v.format
+  }
 
   triggers_replace = {
     control_plane_id = module.control_planes[each.value.node_key].id

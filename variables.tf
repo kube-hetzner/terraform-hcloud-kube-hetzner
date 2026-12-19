@@ -995,8 +995,9 @@ variable "control_plane_nodepools" {
     extra_runcmd          = optional(list(any), [])
     attached_volumes = optional(list(object({
       size              = number
-      mount_path        = string
+      mount_path        = optional(string, null)
       filesystem        = optional(string, "ext4")
+      format            = optional(bool, true)
       automount         = optional(bool, true)
       name              = optional(string, null)
       labels            = optional(map(string), {})
@@ -1032,8 +1033,9 @@ variable "control_plane_nodepools" {
       extra_runcmd          = optional(list(any), [])
       attached_volumes = optional(list(object({
         size              = number
-        mount_path        = string
+        mount_path        = optional(string, null)
         filesystem        = optional(string, "ext4")
+        format            = optional(bool, true)
         automount         = optional(bool, true)
         name              = optional(string, null)
         labels            = optional(map(string), {})
@@ -1212,18 +1214,46 @@ variable "control_plane_nodepools" {
 
   validation {
     condition = alltrue(flatten([
-      for np in var.control_plane_nodepools : [
-        for vol in coalesce(np.attached_volumes, []) : (
-          vol.size >= 10 &&
-          vol.size <= 10240 &&
-          contains(["ext4", "xfs"], vol.filesystem) &&
-          can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-          !contains(split("/", vol.mount_path), "..") &&
-          !contains(split("/", vol.mount_path), ".")
-        )
-      ]
+      for np in var.control_plane_nodepools : concat(
+        [
+          for vol in coalesce(np.attached_volumes, []) : (
+            vol.size >= 10 &&
+            vol.size <= 10240 &&
+            (
+              vol.format ? (
+                contains(["ext4", "xfs"], vol.filesystem) &&
+                vol.mount_path != null &&
+                can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                !contains(split("/", vol.mount_path), "..") &&
+                !contains(split("/", vol.mount_path), ".")
+                ) : (
+                vol.mount_path == null || vol.mount_path == ""
+              )
+            )
+          )
+        ],
+        flatten([
+          for node in values(coalesce(np.nodes, {})) : [
+            for vol in coalesce(node.attached_volumes, []) : (
+              vol.size >= 10 &&
+              vol.size <= 10240 &&
+              (
+                vol.format ? (
+                  contains(["ext4", "xfs"], vol.filesystem) &&
+                  vol.mount_path != null &&
+                  can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                  !contains(split("/", vol.mount_path), "..") &&
+                  !contains(split("/", vol.mount_path), ".")
+                  ) : (
+                  vol.mount_path == null || vol.mount_path == ""
+                )
+              )
+            )
+          ]
+        ])
+      )
     ]))
-    error_message = "Each attached_volumes entry in control_plane_nodepools must have size between 10 and 10240 GB, filesystem in [ext4,xfs], and a mount_path under /var without '.' or '..'."
+    error_message = "Each attached_volumes entry in control_plane_nodepools must have size between 10 and 10240 GB; formatted volumes (format = true) require filesystem in [ext4,xfs] and a mount_path under /var without '.' or '..', while raw block volumes (format = false) must omit mount_path."
   }
 
   validation {
@@ -1287,8 +1317,9 @@ variable "agent_nodepools" {
     extra_runcmd          = optional(list(any), [])
     attached_volumes = optional(list(object({
       size              = number
-      mount_path        = string
+      mount_path        = optional(string, null)
       filesystem        = optional(string, "ext4")
+      format            = optional(bool, true)
       automount         = optional(bool, true)
       name              = optional(string, null)
       labels            = optional(map(string), {})
@@ -1332,8 +1363,9 @@ variable "agent_nodepools" {
       extra_runcmd              = optional(list(any), [])
       attached_volumes = optional(list(object({
         size              = number
-        mount_path        = string
+        mount_path        = optional(string, null)
         filesystem        = optional(string, "ext4")
+        format            = optional(bool, true)
         automount         = optional(bool, true)
         name              = optional(string, null)
         labels            = optional(map(string), {})
@@ -1658,10 +1690,17 @@ variable "agent_nodepools" {
           for vol in coalesce(np.attached_volumes, []) : (
             vol.size >= 10 &&
             vol.size <= 10240 &&
-            contains(["ext4", "xfs"], vol.filesystem) &&
-            can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-            !contains(split("/", vol.mount_path), "..") &&
-            !contains(split("/", vol.mount_path), ".")
+            (
+              vol.format ? (
+                contains(["ext4", "xfs"], vol.filesystem) &&
+                vol.mount_path != null &&
+                can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                !contains(split("/", vol.mount_path), "..") &&
+                !contains(split("/", vol.mount_path), ".")
+                ) : (
+                vol.mount_path == null || vol.mount_path == ""
+              )
+            )
           )
         ],
         flatten([
@@ -1669,16 +1708,23 @@ variable "agent_nodepools" {
             for vol in coalesce(node.attached_volumes, []) : (
               vol.size >= 10 &&
               vol.size <= 10240 &&
-              contains(["ext4", "xfs"], vol.filesystem) &&
-              can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-              !contains(split("/", vol.mount_path), "..") &&
-              !contains(split("/", vol.mount_path), ".")
+              (
+                vol.format ? (
+                  contains(["ext4", "xfs"], vol.filesystem) &&
+                  vol.mount_path != null &&
+                  can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                  !contains(split("/", vol.mount_path), "..") &&
+                  !contains(split("/", vol.mount_path), ".")
+                  ) : (
+                  vol.mount_path == null || vol.mount_path == ""
+                )
+              )
             )
           ]
         ])
       )
     ]))
-    error_message = "Each attached_volumes entry in agent_nodepools must have size between 10 and 10240 GB, filesystem in [ext4,xfs], and a mount_path under /var without '.' or '..'."
+    error_message = "Each attached_volumes entry in agent_nodepools must have size between 10 and 10240 GB; formatted volumes (format = true) require filesystem in [ext4,xfs] and a mount_path under /var without '.' or '..', while raw block volumes (format = false) must omit mount_path."
   }
 
 }
@@ -1842,8 +1888,10 @@ variable "autoscaler_nodepools" {
       value  = string
       effect = string
     })), [])
-    swap_size = optional(string, "")
-    zram_size = optional(string, "")
+    swap_size         = optional(string, "")
+    zram_size         = optional(string, "")
+    extra_write_files = optional(list(any), [])
+    extra_runcmd      = optional(list(any), [])
   }))
   default = []
 

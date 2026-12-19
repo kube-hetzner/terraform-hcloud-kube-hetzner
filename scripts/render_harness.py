@@ -3206,6 +3206,60 @@ def assert_ssh_port_migration_contract(scratch: "TerraformScratch") -> None:
     )
 
 
+def assert_autoscaler_hooks_and_raw_volumes_contract() -> None:
+    """Verify autoscaler extra cloud-init hooks and raw attached_volumes support (#2310)."""
+
+    label = "autoscaler hooks and raw volumes"
+    autoscaler_vars = base_render_vars()
+    autoscaler_vars["cloudinit_write_files_extra"] = [
+        {
+            "path": "/etc/modules-load.d/spdk.conf",
+            "permissions": "0644",
+            "content": "nvme-tcp\n",
+        }
+    ]
+    autoscaler_vars["cloudinit_runcmd_extra"] = [
+        ["sysctl", "-w", "vm.nr_hugepages=1024"],
+    ]
+    rendered, document = render_cloudinit_with_vars(
+        autoscaler_vars,
+        REPO_ROOT / "templates/autoscaler-cloudinit.yaml.tpl",
+    )
+    write_paths = [entry["path"] for entry in document.get("write_files", [])]
+    if "/etc/modules-load.d/spdk.conf" not in write_paths:
+        fail(label, "autoscaler extra_write_files entry was not rendered into write_files")
+    runcmd = document.get("runcmd", [])
+    extra_index = next(
+        (idx for idx, entry in enumerate(runcmd) if "vm.nr_hugepages=1024" in str(entry)),
+        None,
+    )
+    agent_install_index = next(
+        (idx for idx, entry in enumerate(runcmd) if "/var/pre_install/install-k8s-agent.sh" in str(entry)),
+        None,
+    )
+    if extra_index is None or agent_install_index is None or extra_index >= agent_install_index:
+        fail(
+            label,
+            f"autoscaler extra_runcmd must run before install-k8s-agent.sh (extra={extra_index}, install={agent_install_index})",
+        )
+
+    # Verify raw volume wiring in both agents.tf and control_planes.tf
+    for path in (AGENTS_TF, REPO_ROOT / "control_planes.tf"):
+        normalized = normalize_hcl(path.read_text(encoding="utf-8"))
+        for fragment in (
+            "automount=each.value.format?each.value.automount:false",
+            "format=each.value.format?each.value.filesystem:null",
+            "ifv.format",
+        ):
+            if fragment not in normalized:
+                fail(label, f"{path.name} missing raw volume contract fragment {fragment!r}")
+
+    print_pass(
+        label,
+        "autoscaler extra_write_files/extra_runcmd run before agent install and raw attached_volumes skip formatting/mounting",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -3267,6 +3321,7 @@ def main() -> int:
         run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
         assert_ssh_port_migration_contract(scratch)
+        assert_autoscaler_hooks_and_raw_volumes_contract()
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -252,6 +252,8 @@ data "cloudinit_config" "autoscaler_config" {
         ))
         cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index]])
         cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index]])
+        cloudinit_write_files_extra         = var.autoscaler_nodepools[count.index].extra_write_files
+        cloudinit_runcmd_extra              = var.autoscaler_nodepools[count.index].extra_runcmd
         metadata_route_repair_script        = local.metadata_route_repair_script
         private_ipv4_default_route          = !var.autoscaler_enable_public_ipv4 || local.use_nat_router
         public_ipv4_default_route           = var.autoscaler_enable_public_ipv4 && !local.use_nat_router
@@ -310,6 +312,8 @@ data "cloudinit_config" "autoscaler_config_rke2" {
         install_k8s_agent_script            = join("\n", concat(local.install_k8s_agent, ["systemctl start rke2-agent", "systemctl enable rke2-agent"]))
         cloudinit_write_files_common        = join("", [local.cloudinit_write_files_common, local.autoscaler_node_annotation_write_files_yaml[count.index]])
         cloudinit_runcmd_common             = join("", [local.cloudinit_runcmd_common, local.autoscaler_node_annotation_runcmd_yaml[count.index]])
+        cloudinit_write_files_extra         = var.autoscaler_nodepools[count.index].extra_write_files
+        cloudinit_runcmd_extra              = var.autoscaler_nodepools[count.index].extra_runcmd
         metadata_route_repair_script        = local.metadata_route_repair_script
         private_ipv4_default_route          = !var.autoscaler_enable_public_ipv4 || local.use_nat_router
         public_ipv4_default_route           = var.autoscaler_enable_public_ipv4 && !local.use_nat_router
