@@ -2399,7 +2399,7 @@ variable "k3s_channel" {
 variable "k3s_version" {
   type        = string
   default     = ""
-  description = "Allows you to specify the k3s version (Example: v1.29.6+k3s2). Supersedes k3s_channel. See https://github.com/k3s-io/k3s/releases for available versions."
+  description = "Allows you to specify the k3s version (Example: v1.29.6+k3s2). Supersedes k3s_channel for both initial bootstrap and System Upgrade Controller plans. See https://github.com/k3s-io/k3s/releases for available versions."
 
   validation {
     condition     = var.k3s_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+k3s[0-9]+$", var.k3s_version))
@@ -2407,10 +2407,22 @@ variable "k3s_version" {
   }
 }
 
+variable "k3s_bootstrap_version" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Optional exact k3s release tag (for example v1.36.7+k3s1) used only for initial node and autoscaler bootstrap while System Upgrade Controller continues following k3s_channel. Cannot be combined with k3s_version; when k3s_channel is a minor line like v1.36, must match that minor line."
+
+  validation {
+    condition     = var.k3s_bootstrap_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+k3s[0-9]+$", var.k3s_bootstrap_version))
+    error_message = "k3s_bootstrap_version must be empty or a single release tag like v1.36.7+k3s1."
+  }
+}
+
 variable "k3s_artifact_sha256" {
   type        = map(string)
   default     = {}
-  description = "Optional independently reviewed SHA-256 digests for an exact k3s_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
+  description = "Optional independently reviewed SHA-256 digests for an exact k3s_version or k3s_bootstrap_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
 
   validation {
     condition = alltrue([
@@ -2438,7 +2450,7 @@ variable "rke2_channel" {
 variable "rke2_version" {
   type        = string
   default     = "v1.32.5+rke2r1"
-  description = "Allows you to specify the rke2 version (Example: v1.32.5+rke2r1). Supersedes rke2_channel. See https://github.com/rancher/rke2/releases for available versions."
+  description = "Allows you to specify the rke2 version (Example: v1.32.5+rke2r1). Supersedes rke2_channel for both initial bootstrap and System Upgrade Controller plans. See https://github.com/rancher/rke2/releases for available versions."
 
   validation {
     condition     = var.rke2_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+rke2r[0-9]+$", var.rke2_version))
@@ -2446,10 +2458,22 @@ variable "rke2_version" {
   }
 }
 
+variable "rke2_bootstrap_version" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Optional exact RKE2 release tag (for example v1.36.7+rke2r1) used only for initial node and autoscaler bootstrap while System Upgrade Controller continues following rke2_channel. Requires rke2_version = \"\"; when rke2_channel is a minor line like v1.36, must match that minor line."
+
+  validation {
+    condition     = var.rke2_bootstrap_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+rke2r[0-9]+$", var.rke2_bootstrap_version))
+    error_message = "rke2_bootstrap_version must be empty or a single release tag like v1.36.7+rke2r1."
+  }
+}
+
 variable "rke2_artifact_sha256" {
   type        = map(string)
   default     = {}
-  description = "Optional independently reviewed SHA-256 digests for an exact rke2_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
+  description = "Optional independently reviewed SHA-256 digests for an exact rke2_version or rke2_bootstrap_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
 
   validation {
     condition = alltrue([

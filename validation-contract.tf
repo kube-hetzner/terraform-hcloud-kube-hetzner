@@ -1041,18 +1041,48 @@ resource "terraform_data" "validation_contract" {
     precondition {
       condition = (
         var.k3s_version != "" ||
+        var.k3s_bootstrap_version != "" ||
         contains(["stable", "latest", "testing", "v1.33", "v1.36", "v1.37"], var.k3s_channel)
       )
-      error_message = "When k3s_version is empty, k3s_channel must be stable, latest, testing, v1.33, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use k3s_version for an exact release."
+      error_message = "When k3s_version is empty and k3s_bootstrap_version is empty, k3s_channel must be stable, latest, testing, v1.33, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use k3s_bootstrap_version to keep channel upgrades with a custom bootstrap tag, or k3s_version for an exact release."
+    }
+
+    precondition {
+      condition     = !(var.k3s_version != "" && var.k3s_bootstrap_version != "")
+      error_message = "k3s_bootstrap_version cannot be set together with k3s_version. Use k3s_version to pin both bootstrap and System Upgrade Controller, or leave k3s_version empty and combine k3s_channel with k3s_bootstrap_version."
+    }
+
+    precondition {
+      condition = (
+        var.k3s_bootstrap_version == "" ||
+        !can(regex("^v[0-9]+\\.[0-9]+$", var.k3s_channel)) ||
+        startswith(var.k3s_bootstrap_version, "${var.k3s_channel}.")
+      )
+      error_message = "When k3s_channel is an explicit minor channel (like v1.36), k3s_bootstrap_version must match that same minor version so nodes do not bootstrap on one minor line while System Upgrade Controller tracks another."
     }
 
     # Moved from variable "rke2_channel" validation near variables.tf:2888.
     precondition {
       condition = (
         var.rke2_version != "" ||
+        var.rke2_bootstrap_version != "" ||
         contains(["stable", "latest", "testing", "v1.36", "v1.37"], var.rke2_channel)
       )
-      error_message = "When rke2_version is empty, rke2_channel must be stable, latest, testing, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use rke2_version for an exact release."
+      error_message = "When rke2_version is empty and rke2_bootstrap_version is empty, rke2_channel must be stable, latest, testing, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use rke2_bootstrap_version (with rke2_version = \"\") to keep channel upgrades with a custom bootstrap tag, or rke2_version for an exact release."
+    }
+
+    precondition {
+      condition     = !(var.rke2_version != "" && var.rke2_bootstrap_version != "")
+      error_message = "rke2_bootstrap_version cannot be set together with rke2_version. Remember rke2_version defaults to \"v1.32.5+rke2r1\", so set rke2_version = \"\" when combining rke2_channel with rke2_bootstrap_version."
+    }
+
+    precondition {
+      condition = (
+        var.rke2_bootstrap_version == "" ||
+        !can(regex("^v[0-9]+\\.[0-9]+$", var.rke2_channel)) ||
+        startswith(var.rke2_bootstrap_version, "${var.rke2_channel}.")
+      )
+      error_message = "When rke2_channel is an explicit minor channel (like v1.36), rke2_bootstrap_version must match that same minor version so nodes do not bootstrap on one minor line while System Upgrade Controller tracks another."
     }
 
     precondition {

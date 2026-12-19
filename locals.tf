@@ -1193,8 +1193,8 @@ EOT
     })
   }
 
-  k3s_initial_version   = var.k3s_version != "" ? var.k3s_version : lookup(local.k3s_channel_release_manifest, var.k3s_channel, "")
-  rke2_initial_version  = var.rke2_version != "" ? var.rke2_version : lookup(local.rke2_channel_release_manifest, var.rke2_channel, "")
+  k3s_initial_version   = var.k3s_version != "" ? var.k3s_version : (var.k3s_bootstrap_version != "" ? var.k3s_bootstrap_version : lookup(local.k3s_channel_release_manifest, var.k3s_channel, ""))
+  rke2_initial_version  = var.rke2_version != "" ? var.rke2_version : (var.rke2_bootstrap_version != "" ? var.rke2_bootstrap_version : lookup(local.rke2_channel_release_manifest, var.rke2_channel, ""))
   k3s_reviewed_sha256   = lookup(local.k3s_release_sha256_manifest, local.k3s_initial_version, tomap({}))
   rke2_reviewed_sha256  = lookup(local.rke2_release_sha256_manifest, local.rke2_initial_version, tomap({}))
   k3s_effective_sha256  = length(local.k3s_reviewed_sha256) > 0 ? local.k3s_reviewed_sha256 : var.k3s_artifact_sha256
