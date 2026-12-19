@@ -114,7 +114,7 @@ variable "microos_arm_snapshot_id" {
 }
 
 variable "ssh_port" {
-  description = "The SSH port configured at node creation and used by Terraform connections. Changing it does not migrate existing node listeners and can interrupt SSH access. See docs/ssh.md#ssh-port-lifecycle before changing it on an existing cluster."
+  description = "Primary SSH port configured on nodes and used by Terraform connections. For zero-lockout port changes on existing clusters, use a staged migration with ssh_additional_ports and enable_ssh_port_reconcile (see docs/ssh.md#ssh-port-lifecycle)."
   type        = number
   default     = 22
 
@@ -122,6 +122,29 @@ variable "ssh_port" {
     condition     = var.ssh_port >= 1 && var.ssh_port <= 65535 && floor(var.ssh_port) == var.ssh_port
     error_message = "The SSH port must be an integer between 1 and 65535."
   }
+}
+
+variable "ssh_additional_ports" {
+  description = "Additional TCP ports that sshd and the managed firewall allow alongside ssh_port. Use for zero-lockout staged SSH port migrations on existing clusters (Step 1: add the new port here; Step 2: swap ssh_port and keep the old port here while verifying access; Step 3: clear ssh_additional_ports with enable_ssh_port_reconcile = true). Also updates autoscaler cloud-init so newly created nodes do not split the fleet."
+  type        = list(number)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = (
+      length(var.ssh_additional_ports) <= 4 &&
+      length(distinct(var.ssh_additional_ports)) == length(var.ssh_additional_ports) &&
+      alltrue([for p in var.ssh_additional_ports : p >= 1 && p <= 65535 && floor(p) == p])
+    )
+    error_message = "ssh_additional_ports must contain at most 4 unique integers between 1 and 65535."
+  }
+}
+
+variable "enable_ssh_port_reconcile" {
+  description = "When true (or whenever ssh_additional_ports is non-empty), reconcile /etc/ssh/sshd_config.d/kube-hetzner.conf, SELinux ssh_port_t labels, and sshd listeners in place across existing static control planes, agents, and NAT routers with sshd -t validation and automatic rollback on failure."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "ssh_public_key" {

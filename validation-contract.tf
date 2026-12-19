@@ -1228,6 +1228,10 @@ resource "terraform_data" "validation_contract" {
       )
       error_message = "embedded_registry_mirror with Tailscale multinetwork nodepools requires tailscale_node_transport.routing.advertise_node_private_routes = true so registry peer traffic can cross Hetzner Network islands."
     }
+    precondition {
+      condition     = !contains(var.ssh_additional_ports, var.ssh_port)
+      error_message = "ssh_additional_ports must not include ssh_port (it is already allowed as the primary SSH port)."
+    }
   }
 }
 

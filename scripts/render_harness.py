@@ -1221,8 +1221,10 @@ def base_render_vars() -> dict[str, Any]:
         "nat_router": {"extra_runcmd": ["echo render-harness"]},
         "rancher_bootstrap_password": "",
         "rancher_hostname": "",
+        "ssh_additional_ports": [],
         "ssh_authorized_keys_exclusive": False,
         "ssh_port": 22,
+        "enable_ssh_port_reconcile": False,
         "traefik_additional_options": ["--log.level=INFO"],
         "traefik_additional_ports": [],
         "traefik_additional_trusted_ips": ["192.0.2.0/24"],
@@ -1300,6 +1302,7 @@ def base_render_vars() -> dict[str, Any]:
         "dns_servers": ["1.1.1.1", "2606:4700:4700::1111"],
         "enable_cp_lb_port_forward": True,
         "enable_redundancy": True,
+        "enable_ssh_port_reconcile": False,
         "enable_sudo": True,
         "has_dns_servers": True,
         "hcloud_token": "render-token",
@@ -1327,6 +1330,7 @@ def base_render_vars() -> dict[str, Any]:
         "public_ipv6_default_route": True,
         "sshAuthorizedKeysYaml": f'- "{RENDER_SSH_AUTHORIZED_KEY}"\n',
         "sshAuthorizedKeysContent": f"{RENDER_SSH_AUTHORIZED_KEY}\n",
+        "ssh_additional_ports": [],
         "ssh_max_auth_tries": 3,
         "ssh_port": 22,
         "swap_size": "",
@@ -3142,6 +3146,66 @@ def run_kustomization_path_checks(scratch: TerraformScratch) -> None:
     )
 
 
+def assert_ssh_port_migration_contract(scratch: "TerraformScratch") -> None:
+    """Verify zero-lockout staged SSH port migration wiring and template parity."""
+
+    label = "SSH port migration contract"
+    variables_source = normalize_hcl(VARIABLES_TF.read_text(encoding="utf-8"))
+    validation_source = normalize_hcl(VALIDATION_CONTRACT_TF.read_text(encoding="utf-8"))
+    host_source = (REPO_ROOT / "modules/host/main.tf").read_text(encoding="utf-8")
+    nat_source = normalize_hcl((REPO_ROOT / "nat-router.tf").read_text(encoding="utf-8"))
+
+    for fragment in (
+        'variable"ssh_additional_ports"',
+        'variable"enable_ssh_port_reconcile"',
+    ):
+        if fragment not in variables_source:
+            fail(label, f"missing variable declaration {fragment!r}")
+    if "!contains(var.ssh_additional_ports,var.ssh_port)" not in validation_source:
+        fail(label, "missing cross-variable check preventing duplicate ssh_port in ssh_additional_ports")
+    if 'resource "terraform_data" "ssh_port_reconcile"' not in host_source:
+        fail(label, "missing modules/host ssh_port_reconcile resource")
+    for fragment in ("sshd -t", "rollback()", "ss -tlnH"):
+        if fragment not in host_source:
+            fail(label, f"host ssh_port_reconcile missing safeguard {fragment!r}")
+    if "nat_router_connection_contract[count.index].input.enable_sudo" not in nat_source:
+        fail(label, "NAT router replace_triggered_by must not replace servers on ssh_port migration")
+
+    # Verify multi-port rendering across common cloud-init and NAT reconcile templates.
+    multi_vars = base_render_vars()
+    multi_vars["ssh_port"] = 22
+    multi_vars["ssh_additional_ports"] = [2222]
+    multi_vars["enable_ssh_port_reconcile"] = True
+    multi_vars["var"]["ssh_port"] = 22
+    multi_vars["var"]["ssh_additional_ports"] = [2222]
+    multi_vars["var"]["enable_ssh_port_reconcile"] = True
+    multi_vars["var"]["ssh_max_auth_tries"] = 3
+    with tempfile.TemporaryDirectory() as directory:
+        multi_scratch = TerraformScratch(Path(directory), multi_vars)
+        runcmd = multi_scratch.render_string(
+            multi_scratch.write_template("ssh-runcmd", extract_heredoc("cloudinit_runcmd_common"))
+        )
+        if "semanage port -a -t ssh_port_t -p tcp 2222" not in runcmd:
+            fail(label, "cloudinit_runcmd_common did not label ssh_additional_ports with semanage")
+        nat_doc = multi_scratch.render_yaml(REPO_ROOT / "templates/nat-router-cloudinit.yaml.tpl")
+        nat_files = {entry["path"]: entry["content"] for entry in nat_doc["write_files"]}
+        sshd_conf = nat_files["/etc/ssh/sshd_config.d/kube-hetzner.conf"]
+        if "Port 22\n" not in sshd_conf or "Port 2222\n" not in sshd_conf:
+            fail(label, f"NAT cloud-init sshd drop-in missing dual ports: {sshd_conf!r}")
+        if "port = 22,2222\n" not in nat_files["/etc/fail2ban/jail.d/sshd.local"]:
+            fail(label, "NAT fail2ban jail missing additional SSH port")
+        nat_reconcile = multi_scratch.render_string(REPO_ROOT / "templates/nat-router-reconcile.sh.tpl")
+        bash_syntax_check(f"{label} (nat reconcile)", nat_reconcile)
+        for fragment in ("Port 22\n", "Port 2222\n", "sshd -t", "ss -tlnH"):
+            if fragment not in nat_reconcile:
+                fail(label, f"NAT reconcile missing {fragment!r}")
+
+    print_pass(
+        label,
+        "staged multi-port listeners, SELinux labels, sshd -t rollback, and in-place NAT reconciliation verified",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -3202,6 +3266,7 @@ def main() -> int:
         assert_control_plane_delete_protection_contract()
         run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
+        assert_ssh_port_migration_contract(scratch)
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1

@@ -2733,16 +2733,27 @@ EOT
   default_agent_taints         = concat([], var.cni_plugin == "cilium" ? ["node.cilium.io/agent-not-ready:NoExecute"] : [])
 
   base_firewall_rules = concat(
-    var.firewall_ssh_source == null ? [] : [
-      # Allow all traffic to the ssh port
-      {
-        description = "Allow Incoming SSH Traffic"
-        direction   = "in"
-        protocol    = "tcp"
-        port        = var.ssh_port
-        source_ips  = var.firewall_ssh_source
-      },
-    ],
+    var.firewall_ssh_source == null ? [] : concat(
+      [
+        # Allow all traffic to the ssh port
+        {
+          description = "Allow Incoming SSH Traffic"
+          direction   = "in"
+          protocol    = "tcp"
+          port        = var.ssh_port
+          source_ips  = var.firewall_ssh_source
+        },
+      ],
+      [
+        for extra_port in var.ssh_additional_ports : {
+          description = "Allow Incoming SSH Traffic (additional port ${extra_port})"
+          direction   = "in"
+          protocol    = "tcp"
+          port        = tostring(extra_port)
+          source_ips  = var.firewall_ssh_source
+        }
+      ]
+    ),
     var.firewall_kube_api_source == null ? [] : [
       {
         description = "Allow Incoming Requests to Kube API Server"
@@ -4070,6 +4081,9 @@ cloudinit_write_files_common = <<EOT
 # Disable ssh password authentication
 - content: |
     Port ${var.ssh_port}
+%{for extra_port in var.ssh_additional_ports~}
+    Port ${extra_port}
+%{endfor~}
     UsePAM yes
     PasswordAuthentication no
     KbdInteractiveAuthentication no
@@ -4142,6 +4156,14 @@ cloudinit_runcmd_common = <<EOT
   semanage port -m -t ssh_port_t -p tcp ${var.ssh_port} 2>/dev/null || \
   echo "Port ${var.ssh_port} already configured for SSH"
 %{endif}
+%{for extra_port in var.ssh_additional_ports~}
+%{if extra_port != 22~}
+- |
+  semanage port -a -t ssh_port_t -p tcp ${extra_port} 2>/dev/null || \
+  semanage port -m -t ssh_port_t -p tcp ${extra_port} 2>/dev/null || \
+  echo "Port ${extra_port} already configured for SSH"
+%{endif~}
+%{endfor~}
 
 # Create and apply the necessary SELinux module for kube-hetzner
 - [checkmodule, '-M', '-m', '-o', '/root/kube_hetzner_selinux.mod', '/root/kube_hetzner_selinux.te']

@@ -57,7 +57,7 @@ as_root mkdir -p /etc/fail2ban/jail.d
 as_root tee /etc/fail2ban/jail.d/sshd.local >/dev/null <<'EOF'
 [sshd]
 enabled = true
-port = ${var.ssh_port}
+port = ${join(",", concat([var.ssh_port], var.ssh_additional_ports))}
 backend = systemd
 journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
 maxretry = 5
@@ -145,6 +145,7 @@ data "cloudinit_config" "nat_router_config" {
         vip_auth_pass              = local.nat_router_is_redundant ? random_password.nat_router_vip_auth_pass[0].result : ""
         private_network_ipv4_range = data.hcloud_network.k3s.ip_range
         ssh_port                   = var.ssh_port
+        ssh_additional_ports       = var.ssh_additional_ports
         ssh_max_auth_tries         = var.ssh_max_auth_tries
         enable_cp_lb_port_forward  = var.enable_control_plane_load_balancer && !var.control_plane_load_balancer_enable_public_network
         cp_lb_private_ip           = try(hcloud_load_balancer_network.control_plane[0].ip, "")
@@ -236,7 +237,8 @@ resource "hcloud_server" "nat_router" {
     # Cloud-init is creation-only; upgrade fixes for existing routers must run through terraform_data provisioners.
     ignore_changes = [image, network, ssh_keys, user_data]
     replace_triggered_by = [
-      terraform_data.nat_router_connection_contract[count.index],
+      terraform_data.nat_router_connection_contract[count.index].input.enable_sudo,
+      terraform_data.nat_router_connection_contract[count.index].input.ssh_authorized_keys_sha,
     ]
 
     precondition {
@@ -385,6 +387,8 @@ resource "terraform_data" "nat_router_config" {
         "",
         format("printf '%%s' '%s' | base64 -d | as_root", base64encode(templatefile("${path.module}/templates/nat-router-reconcile.sh.tpl", {
           ssh_port                   = var.ssh_port
+          ssh_additional_ports       = var.ssh_additional_ports
+          enable_ssh_port_reconcile  = var.enable_ssh_port_reconcile
           ssh_max_auth_tries         = var.ssh_max_auth_tries
           enable_sudo                = var.nat_router.enable_sudo
           has_dns_servers            = local.has_dns_servers

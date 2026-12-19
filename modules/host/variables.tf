@@ -53,6 +53,24 @@ variable "ssh_port" {
   type        = number
 }
 
+variable "ssh_additional_ports" {
+  description = "Additional TCP ports that sshd should listen on alongside ssh_port during staged SSH port migrations."
+  type        = list(number)
+  default     = []
+}
+
+variable "enable_ssh_port_reconcile" {
+  description = "Whether to reconcile /etc/ssh/sshd_config.d/kube-hetzner.conf and SELinux ssh_port_t labels in place on existing nodes."
+  type        = bool
+  default     = false
+}
+
+variable "ssh_max_auth_tries" {
+  description = "Maximum number of authentication attempts permitted per SSH connection."
+  type        = number
+  default     = 2
+}
+
 variable "ssh_public_key" {
   description = "Single-line OpenSSH public key used for node access."
   type        = string

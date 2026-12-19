@@ -7,8 +7,18 @@ if ! dpkg -s fail2ban python3-systemd >/dev/null 2>&1; then
 fi
 
 mkdir -p /etc/ssh/sshd_config.d
+%{if enable_ssh_port_reconcile || length(ssh_additional_ports) > 0~}
+KH_SSHD_BACKUP=""
+if [ -f /etc/ssh/sshd_config.d/kube-hetzner.conf ]; then
+  KH_SSHD_BACKUP="$(mktemp /tmp/kube-hetzner-sshd.conf.XXXXXX)"
+  cp -p /etc/ssh/sshd_config.d/kube-hetzner.conf "$KH_SSHD_BACKUP"
+fi
+%{endif~}
 cat > /etc/ssh/sshd_config.d/kube-hetzner.conf <<'EOF'
 Port ${ssh_port}
+%{for extra_port in ssh_additional_ports~}
+Port ${extra_port}
+%{endfor~}
 PasswordAuthentication no
 X11Forwarding no
 MaxAuthTries ${ssh_max_auth_tries}
@@ -421,4 +431,43 @@ systemctl restart keepalived
 systemctl enable --now hcloud-alias-selfheal.timer
 %{endif~}
 
+%{if enable_ssh_port_reconcile || length(ssh_additional_ports) > 0~}
+if ! sshd -t; then
+  echo "ERROR: sshd -t failed after updating /etc/ssh/sshd_config.d/kube-hetzner.conf; rolling back" >&2
+  if [ -n "$KH_SSHD_BACKUP" ] && [ -f "$KH_SSHD_BACKUP" ]; then
+    mv -f "$KH_SSHD_BACKUP" /etc/ssh/sshd_config.d/kube-hetzner.conf
+  fi
+  exit 1
+fi
+if ! (systemctl restart ssh || systemctl restart sshd); then
+  echo "ERROR: failed to restart sshd; rolling back" >&2
+  if [ -n "$KH_SSHD_BACKUP" ] && [ -f "$KH_SSHD_BACKUP" ]; then
+    mv -f "$KH_SSHD_BACKUP" /etc/ssh/sshd_config.d/kube-hetzner.conf
+    systemctl restart ssh || systemctl restart sshd || true
+  fi
+  exit 1
+fi
+if command -v ss >/dev/null 2>&1; then
+  for kh_port in ${join(" ", concat([ssh_port], ssh_additional_ports))}; do
+    kh_listening=false
+    for _ in 1 2 3 4 5; do
+      if ss -tlnH | awk -v port="$kh_port" '{ n = split($4, parts, ":"); if (parts[n] == port) found=1 } END { exit !found }'; then
+        kh_listening=true
+        break
+      fi
+      sleep 1
+    done
+    if [ "$kh_listening" != "true" ]; then
+      echo "ERROR: sshd is not listening on port $kh_port after restart; rolling back" >&2
+      if [ -n "$KH_SSHD_BACKUP" ] && [ -f "$KH_SSHD_BACKUP" ]; then
+        mv -f "$KH_SSHD_BACKUP" /etc/ssh/sshd_config.d/kube-hetzner.conf
+        systemctl restart ssh || systemctl restart sshd || true
+      fi
+      exit 1
+    fi
+  done
+fi
+[ -n "$KH_SSHD_BACKUP" ] && rm -f "$KH_SSHD_BACKUP" || true
+%{else~}
 systemctl restart ssh || systemctl restart sshd || true
+%{endif~}

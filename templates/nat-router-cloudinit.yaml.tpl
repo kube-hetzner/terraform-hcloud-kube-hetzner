@@ -26,6 +26,9 @@ write_files:
   # Disable ssh password authentication
   - content: |
       Port ${ ssh_port }
+%{ for extra_port in ssh_additional_ports ~}
+      Port ${ extra_port }
+%{ endfor ~}
       PasswordAuthentication no
       X11Forwarding no
       MaxAuthTries ${ ssh_max_auth_tries }
@@ -40,7 +43,7 @@ write_files:
     content: |
       [sshd]
       enabled = true
-      port = ${ ssh_port }
+      port = ${ join(",", concat([ssh_port], ssh_additional_ports)) }
       backend = systemd
       journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
       maxretry = 5

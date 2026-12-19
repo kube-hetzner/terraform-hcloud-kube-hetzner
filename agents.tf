@@ -49,6 +49,9 @@ module "agents" {
   base_domain                   = var.base_domain
   ssh_keys                      = length(var.ssh_hcloud_key_label) > 0 ? concat([local.hcloud_ssh_key_id], data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.id) : [local.hcloud_ssh_key_id]
   ssh_port                      = var.ssh_port
+  ssh_additional_ports          = var.ssh_additional_ports
+  enable_ssh_port_reconcile     = var.enable_ssh_port_reconcile
+  ssh_max_auth_tries            = var.ssh_max_auth_tries
   ssh_public_key                = local.ssh_public_key
   ssh_private_key               = var.ssh_private_key
   ssh_additional_public_keys    = length(var.ssh_hcloud_key_label) > 0 ? concat(local.ssh_additional_public_keys, [for key in data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.public_key : trimspace(key)]) : local.ssh_additional_public_keys
