@@ -134,7 +134,7 @@ variable "ssh_additional_ports" {
     condition = (
       length(var.ssh_additional_ports) <= 4 &&
       length(distinct(var.ssh_additional_ports)) == length(var.ssh_additional_ports) &&
-      alltrue([for p in var.ssh_additional_ports : p >= 1 && p <= 65535 && floor(p) == p])
+      alltrue([for p in var.ssh_additional_ports : p != null ? (p >= 1 && p <= 65535 && floor(p) == p) : false])
     )
     error_message = "ssh_additional_ports must contain at most 4 unique integers between 1 and 65535."
   }
@@ -671,31 +671,33 @@ variable "nat_router" {
   })
 
   validation {
-    condition     = var.nat_router == null || var.nat_router.replicas == null || (floor(var.nat_router.replicas) == var.nat_router.replicas && var.nat_router.replicas >= 1 && var.nat_router.replicas <= 3)
+    condition = var.nat_router == null ? true : (
+      try(var.nat_router.replicas, null) == null ? true : (floor(var.nat_router.replicas) == var.nat_router.replicas && var.nat_router.replicas >= 1 && var.nat_router.replicas <= 3)
+    )
     error_message = "nat_router.replicas must be an integer between 1 and 3."
   }
 
   validation {
-    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || var.nat_router.replicas == null || var.nat_router.replicas >= 2
+    condition = var.nat_router == null ? true : (
+      !try(var.nat_router.enable_redundancy, false) ? true : (try(var.nat_router.replicas, null) == null ? true : var.nat_router.replicas >= 2)
+    )
     error_message = "nat_router.enable_redundancy = true cannot be combined with nat_router.replicas = 1."
   }
 
   validation {
-    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || length(try(var.nat_router.locations, [])) > 0 || try(var.nat_router.standby_location, "") != ""
+    condition = var.nat_router == null ? true : (
+      !try(var.nat_router.enable_redundancy, false) ||
+      length(try(var.nat_router.locations, [])) > 0 ||
+      try(var.nat_router.standby_location, "") != ""
+    )
     error_message = "When nat_router.enable_redundancy is true, standby_location (or nat_router.locations) must be provided."
   }
 
   validation {
-    condition = (
-      var.nat_router == null ||
-      length(try(var.nat_router.locations, [])) == 0 ||
-      (
-        length(var.nat_router.locations) == (
-          var.nat_router.replicas != null
-          ? var.nat_router.replicas
-          : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)
-        ) &&
-        alltrue([for loc in var.nat_router.locations : trimspace(loc) != ""])
+    condition = var.nat_router == null ? true : (
+      length(try(var.nat_router.locations, [])) == 0 ? true : (
+        length(var.nat_router.locations) == (try(var.nat_router.replicas, null) != null ? var.nat_router.replicas : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)) &&
+        alltrue([for loc in var.nat_router.locations : loc != null ? trimspace(loc) != "" : false])
       )
     )
     error_message = "When nat_router.locations is non-empty, it must contain non-empty Hetzner location names matching the effective NAT router replica count."
@@ -1221,11 +1223,13 @@ variable "control_plane_nodepools" {
             vol.size <= 10240 &&
             (
               vol.format ? (
-                contains(["ext4", "xfs"], vol.filesystem) &&
-                vol.mount_path != null &&
-                can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-                !contains(split("/", vol.mount_path), "..") &&
-                !contains(split("/", vol.mount_path), ".")
+                contains(["ext4", "xfs"], vol.filesystem) && (
+                  vol.mount_path == null ? false : (
+                    can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                    !contains(split("/", vol.mount_path), "..") &&
+                    !contains(split("/", vol.mount_path), ".")
+                  )
+                )
                 ) : (
                 vol.mount_path == null || vol.mount_path == ""
               )
@@ -1239,11 +1243,13 @@ variable "control_plane_nodepools" {
               vol.size <= 10240 &&
               (
                 vol.format ? (
-                  contains(["ext4", "xfs"], vol.filesystem) &&
-                  vol.mount_path != null &&
-                  can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-                  !contains(split("/", vol.mount_path), "..") &&
-                  !contains(split("/", vol.mount_path), ".")
+                  contains(["ext4", "xfs"], vol.filesystem) && (
+                    vol.mount_path == null ? false : (
+                      can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                      !contains(split("/", vol.mount_path), "..") &&
+                      !contains(split("/", vol.mount_path), ".")
+                    )
+                  )
                   ) : (
                   vol.mount_path == null || vol.mount_path == ""
                 )
@@ -1692,11 +1698,13 @@ variable "agent_nodepools" {
             vol.size <= 10240 &&
             (
               vol.format ? (
-                contains(["ext4", "xfs"], vol.filesystem) &&
-                vol.mount_path != null &&
-                can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-                !contains(split("/", vol.mount_path), "..") &&
-                !contains(split("/", vol.mount_path), ".")
+                contains(["ext4", "xfs"], vol.filesystem) && (
+                  vol.mount_path == null ? false : (
+                    can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                    !contains(split("/", vol.mount_path), "..") &&
+                    !contains(split("/", vol.mount_path), ".")
+                  )
+                )
                 ) : (
                 vol.mount_path == null || vol.mount_path == ""
               )
@@ -1710,11 +1718,13 @@ variable "agent_nodepools" {
               vol.size <= 10240 &&
               (
                 vol.format ? (
-                  contains(["ext4", "xfs"], vol.filesystem) &&
-                  vol.mount_path != null &&
-                  can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-                  !contains(split("/", vol.mount_path), "..") &&
-                  !contains(split("/", vol.mount_path), ".")
+                  contains(["ext4", "xfs"], vol.filesystem) && (
+                    vol.mount_path == null ? false : (
+                      can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                      !contains(split("/", vol.mount_path), "..") &&
+                      !contains(split("/", vol.mount_path), ".")
+                    )
+                  )
                   ) : (
                   vol.mount_path == null || vol.mount_path == ""
                 )
