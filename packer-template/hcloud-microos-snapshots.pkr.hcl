@@ -255,8 +255,8 @@ locals {
   # MicroOS publishes rolling aliases. The signed sidecars authenticate the
   # publisher; these separately reviewed exact-byte pins prevent silent alias
   # movement. A publisher refresh therefore fails closed until explicitly reviewed.
-  opensuse_microos_reviewed_x86_sha256          = "4ee238d544a1fb40e106270fc1b9121c59b15da0c0b03af340cba64012068e25"
-  opensuse_microos_reviewed_arm_sha256          = "e9e9b17b45cd1b128502799b8a2594cc87d97e9f66dd6f8722150e3e5332feb1"
+  opensuse_microos_reviewed_x86_sha256          = "5bccc26b5e5e33a573473664f4db0a1363354bd7d576b0d414694194092754f7"
+  opensuse_microos_reviewed_arm_sha256          = "7eb550662ca099ab8abb9cae2b008b7958fc2c638a1d0c981c3174e97b699306"
   opensuse_microos_x86_expected_sha256_computed = local.opensuse_microos_x86_is_custom ? lower(var.opensuse_microos_x86_expected_sha256) : var.opensuse_microos_x86_expected_sha256 != "" ? lower(var.opensuse_microos_x86_expected_sha256) : local.opensuse_microos_reviewed_x86_sha256
   opensuse_microos_arm_expected_sha256_computed = local.opensuse_microos_arm_is_custom ? lower(var.opensuse_microos_arm_expected_sha256) : var.opensuse_microos_arm_expected_sha256 != "" ? lower(var.opensuse_microos_arm_expected_sha256) : local.opensuse_microos_reviewed_arm_sha256
 

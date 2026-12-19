@@ -160,8 +160,8 @@ def main():
         print(f"PASS {args.cli}: defaults unchanged; RKE2 exact default still overrides channel")
 
         minor_channels = {
-            "k3s": {"v1.36": "v1.36.3+k3s1", "v1.37": "v1.37.3+k3s1"},
-            "rke2": {"v1.36": "v1.36.3+rke2r1", "v1.37": "v1.37.3+rke2r1"},
+            "k3s": {"v1.36": "v1.36.3+k3s1", "v1.37": "v1.37.4+k3s1"},
+            "rke2": {"v1.36": "v1.36.3+rke2r1", "v1.37": "v1.37.4+rke2r1"},
         }
         for distro, minors in minor_channels.items():
             release = minors["v1.36"]
