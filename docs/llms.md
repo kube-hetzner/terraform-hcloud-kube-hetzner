@@ -84,7 +84,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.3.0"
+  # version = "3.4.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -95,7 +95,7 @@ module "kube-hetzner" {
   * **Purpose:** This tells Terraform where to find the `kube-hetzner` module code.
   * **Option 1 (Terraform Registry - Recommended for Users):** `kube-hetzner/kube-hetzner/hcloud`
     * This is the standard way to use published modules. Terraform will download it from the public Terraform Registry.
-    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.3.0"`). This ensures:
+    * **`version`:** It's highly recommended to pin the module version (e.g., `version = "3.4.0"`). This ensures:
       * **Reproducibility:** Your infrastructure builds are consistent over time.
       * **Stability:** Prevents unexpected changes or breakages if a new, incompatible version of the module is released.
       * **Controlled Upgrades:** You can consciously decide when to upgrade the module version after reviewing its changelog.
@@ -103,7 +103,7 @@ module "kube-hetzner" {
     * Used when you have a local copy of the module's source code, typically for development or testing modifications to the module itself. The path is relative to this `main.tf` file.
   * **Option 3 (Direct Git Repository - For Bleeding Edge/Specific Commits):** `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner"`
     * Pulls the module directly from the `master` branch of the GitHub repository. This is generally **not recommended for production** as `master` can be unstable.
-    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.3.0"`).
+    * You can also specify a specific branch, tag, or commit hash using the `ref` query parameter (e.g., `source = "github.com/kube-hetzner/terraform-hcloud-kube-hetzner?ref=v3.4.0"`).
 
 ```terraform
   # Note that some values, notably "location" and "public_key" have no effect after initializing the cluster.
@@ -126,16 +126,27 @@ module "kube-hetzner" {
 
 ```terraform
   # Customize the SSH port before creating nodes (by default 22).
-  # Changing this later is not an in-place SSH-port migration.
+  # On existing clusters, do NOT jump ssh_port in one step: stage a zero-lockout
+  # migration with ssh_additional_ports and enable_ssh_port_reconcile instead.
   # ssh_port = 2222
+  # ssh_additional_ports = []
+  # enable_ssh_port_reconcile = false
 ```
 
 * **`ssh_port` (Optional):**
   * **Default:** `22`
-  * **Purpose:** Allows you to specify a custom SSH port for the nodes created by the module. The module will configure the SSH daemon on the nodes to listen on this port and adjust firewall rules accordingly.
+  * **Purpose:** Primary SSH port configured on nodes and used by Terraform connections. The module configures the SSH daemon on the nodes to listen on this port and adjusts firewall rules accordingly.
   * **Use Case:** Security through obscurity (minor benefit) or if port 22 is blocked/used by something else in your environment.
   * **Implication:** You'll need to specify this custom port when SSHing into the nodes (e.g., `ssh -p 2222 user@node_ip`).
-  * **Existing clusters:** Changing `ssh_port` updates Terraform's connection settings and the managed firewall rule, but does not migrate sshd or its SELinux port configuration on existing nodes. It can interrupt SSH access or fail partway through an apply. NAT routers can be replaced, and existing/new autoscaler nodes can retain different ports. Read [SSH port lifecycle and recovery](ssh.md#ssh-port-lifecycle) before changing it; restoring the original configured port and reviewing a fresh plan is a recovery starting point, not a guarantee that every node recovers.
+  * **Existing clusters:** Changing `ssh_port` alone in a single step updates Terraform's connection settings and the managed firewall rule, which can interrupt SSH access before listeners are updated. Use a staged 3-step migration with `ssh_additional_ports` and `enable_ssh_port_reconcile` (see [SSH port lifecycle and recovery](ssh.md#ssh-port-lifecycle)).
+* **`ssh_additional_ports` (List of Numbers, Optional):**
+  * **Default:** `[]`
+  * **Purpose:** Additional TCP ports that `sshd`, SELinux `ssh_port_t` labeling, and the managed firewall allow alongside `ssh_port`.
+  * **Validation:** Up to 4 unique integers between `1` and `65535`, excluding `ssh_port`.
+  * **Behavior:** Whenever `ssh_additional_ports` is non-empty, `terraform_data.ssh_port_reconcile` reconciles static control planes and agents in place, NAT routers reconcile in place without server replacement, and autoscaler cloud-init updates so newly scaled nodes listen on the same ports without splitting the fleet.
+* **`enable_ssh_port_reconcile` (Boolean, Optional):**
+  * **Default:** `false`
+  * **Purpose:** When `true` (or whenever `ssh_additional_ports` is non-empty), reconciles `/etc/ssh/sshd_config.d/kube-hetzner.conf`, SELinux `ssh_port_t` labels, and `sshd` listeners in place across existing static control planes, agents, and NAT routers with `sshd -t` validation, `ss -tlnH` listener verification, and automatic rollback on failure. Set `enable_ssh_port_reconcile = true` during Step 3 of a staged migration when clearing `ssh_additional_ports = []` so old listeners are removed cleanly.
 
 ```terraform
   # * Your ssh public key
@@ -470,6 +481,10 @@ The subsequent sections on `control_plane_nodepools` and `agent_nodepools` are e
     * **`delete_protection` (Boolean, Optional):**
       * Default: `false` at the pool level; per-node `nodes.<key>.delete_protection` defaults to `null` (inherits the pool value).
       * If `true`, enables Hetzner API delete and rebuild protection on static control-plane servers. Disable it explicitly before an intentional count decrease or destroy. See [terraform-provider-hcloud#1206](https://github.com/hetznercloud/terraform-provider-hcloud/issues/1206).
+    * **`attached_volumes` (List of Objects, Optional, supported on both `control_plane_nodepools` and `agent_nodepools`, plus `nodes.<key>.attached_volumes`):**
+      * Default: `[]`.
+      * Attaches additional Hetzner Cloud Volumes per node (`size` between `10` and `10240` GB; optional `name`, `labels`, `delete_protection`, `automount = true`, `filesystem = "ext4"` or `"xfs"`, `format = true`, and `mount_path`).
+      * **Formatted vs. raw block volumes (`format`):** When `format = true` (default), `mount_path` is required under `/var/...` (without `.` or `..`) and the module formats and mounts the volume. When `format = false`, `mount_path` must be omitted (`null` or `""`): the volume attaches with `format = null` and `automount = false`, and the module skips formatting and mounting so operators can consume a raw unformatted block device (for example Longhorn V2 SPDK, Ceph, ZFS, or custom LVM).
     * **`enable_public_ipv4` (Boolean, Optional) / `enable_public_ipv6` (Boolean, Optional):**
       * Default: `true` for both.
       * If `false`, disables the public IPv4 or IPv6 interface on the server, respectively.
@@ -863,6 +878,12 @@ The example shows three control plane nodepools, each with one node, in differen
       * Configures zRAM (compressed RAM block device used for swap) on autoscaled nodes.
       * Uses zstd compression algorithm for optimal performance.
       * When set, nodes will automatically receive the `node.kubernetes.io/server-swap=enabled` label.
+    * **`extra_write_files` (List, Optional):**
+      * Default: `[]`.
+      * Additional cloud-init `write_files` entries rendered into the autoscaler nodepool's cloud-init configuration (matching `control_plane_nodepools` and `agent_nodepools`). Empty lists render zero extra bytes against the 32 KiB `user_data` cap.
+    * **`extra_runcmd` (List, Optional):**
+      * Default: `[]`.
+      * Additional cloud-init `runcmd` entries executed before `install-k8s-agent.sh`, so host-level tuning such as hugepages, sysctls, or kernel modules completes before `kubelet` starts. Empty lists render zero extra bytes.
 * **`autoscaler_enable_public_ipv4` / `autoscaler_enable_public_ipv6` (Boolean, Optional):**
   * **Default:** `true`.
   * **Purpose:** If `false`, disables public IPv4/IPv6 on nodes created by the Cluster Autoscaler. Similar implications as for regular nodepools (private network only access if both are false).
@@ -1600,13 +1621,19 @@ Excellent! Let's continue our meticulous dissection.
 * **`k3s_version` (String, Optional):**
   * **Purpose:** Allows you to specify an exact k3s version to install on all nodes.
   * **Format:** Should match a k3s release tag from their GitHub releases (e.g., `"v1.30.2+k3s2"`). The `+k3sX` suffix indicates a k3s-specific build/patch of that Kubernetes version.
-  * **Precedence:** If both `k3s_version` and `k3s_channel` are set, `k3s_version` takes precedence for the *initial* installation.
-  * **Upgrades:** If `automatically_upgrade_kubernetes = true`, the System Upgrade Controller uses the exact `k3s_version` when it is set. Leave `k3s_version` empty only when you intentionally want a channel such as `stable`, `latest`, or `testing`.
+  * **Precedence:** If both `k3s_version` and `k3s_channel` are set, `k3s_version` supersedes `k3s_channel` for both initial bootstrap and System Upgrade Controller plans.
+  * **Upgrades:** If `automatically_upgrade_kubernetes = true`, the System Upgrade Controller uses the exact `k3s_version` when it is set. Leave `k3s_version` empty when you intentionally want a channel such as `stable`, `latest`, `testing`, or a supported minor line.
   * **Benefit:** Guarantees a specific k3s version is installed, useful for consistency, testing, Rancher compatibility, or avoiding deployment-time failures from upstream channel resolution.
+
+* **`k3s_bootstrap_version` (String, Optional):**
+  * **Default:** `""`.
+  * **Purpose:** Pins an exact k3s release tag (for example `"v1.36.7+k3s1"` or `"v1.35.4+k3s1"`) for initial node and autoscaler bootstrap while System Upgrade Controller plans continue tracking `k3s_channel`.
+  * **Constraints:** Mutually exclusive with `k3s_version` (`k3s_version` must remain `""`). When `k3s_channel` is an explicit minor line (such as `"v1.36"`), `k3s_bootstrap_version` must match that same minor version.
+  * **Integrity:** Verified against the module's reviewed digest manifest or `k3s_artifact_sha256` (with official release checksum publication fallback for unpinned architectures).
 
 * **`k3s_artifact_sha256` (Map of Strings, Optional):**
   * **Default:** `{}`.
-  * **Purpose:** Supplies independently reviewed `amd64` and/or `arm64` SHA-256 pins for an exact `k3s_version` not present in the module's reviewed release manifest.
+  * **Purpose:** Supplies independently reviewed `amd64` and/or `arm64` SHA-256 pins for an exact `k3s_version` or `k3s_bootstrap_version` not present in the module's reviewed release manifest.
   * **Compatibility:** Missing architectures preserve existing custom-version behavior by selecting one exact asset digest from that exact official release's checksum publication. Dormant autoscaler pools add no requirement. Known reviewed versions always use the module's built-in digest and ignore overrides.
   * **Security boundary:** Bootstrap verifies the payload before root installs it. A configured digest is independent of the runtime release download; the compatibility fallback verifies release consistency but shares the release authority's trust boundary.
 
@@ -3077,31 +3104,37 @@ The following variables have been added to the `kube-hetzner` module since the i
   # The NAT router will also function as a bastion. This makes securing the cluster easier, as all public traffic passes through a single strongly secured node.
   # It does however also introduce a single point of failure, so if you need high-availability on your egress, you should consider other configurations.
   # nat_router = {
-  #   server_type = "cx33"
-  #   location = "nbg1"
+  #   server_type            = "cx33"
+  #   location               = "nbg1"
+  #   replicas               = 2
+  #   locations              = ["nbg1", "fsn1"]
+  #   enable_placement_group = true
   # }
 ```
 
 * **`nat_router` (Object, Optional):**
-  * **Purpose:** Creates a dedicated NAT router server that acts as the single egress point for all cluster traffic. When enabled, all control plane and agent nodes are provisioned without public IPs.
-  * **Requirements:** Must set `enable_control_plane_load_balancer = true` when using NAT router, as kubectl needs a public endpoint to reach the cluster.
+  * **Purpose:** Creates a dedicated NAT router tier (1 to 3 replicas) that acts as the egress point for all cluster traffic. When enabled, all control plane and agent nodes are provisioned without public IPs.
+  * **Requirements:** Must set `enable_control_plane_load_balancer = true` unless `node_transport_mode = "tailscale"` provides the API/kubeconfig path through the tailnet.
   * **Benefits:**
-    * Enhanced security by limiting public exposure to a single hardened node
+    * Enhanced security by limiting public exposure to a hardened NAT router tier
     * Acts as a bastion host for SSH access to internal nodes
     * Simplifies firewall rules and security auditing
     * Automatically forwards Kubernetes API traffic (port 6443) when `control_plane_load_balancer_enable_public_network = false`
-  * **Trade-offs:** Introduces a single point of failure for egress traffic
-  * **Redundancy and Capacity:** `enable_redundancy = true` provides active/standby failover, not additional capacity. One router handles all egress routed through the NAT gateway at a time. The module installs one default route to one gateway; [Hetzner network routes](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/network_route) do not allow duplicate destinations for ECMP across the pair. Size `server_type` for peak throughput, packets per second, and connection tracking load on a single router. Include external storage traffic when it uses this egress path; storage reached directly over private networking does not necessarily traverse the NAT router.
-  * **Recovery Behavior:** Both keepalived instances start in `BACKUP` state with `nopreempt`. A recovered higher-priority router does not take over from a healthy active router, so egress remains in the failover location until another failover or an operator-directed switch. Recovery alone does not cause automatic failback, and manually moving it back is not required merely because the original router recovered.
+  * **Trade-offs:** With a single replica (`replicas = 1` / `enable_redundancy = false`), introduces a single point of failure for egress traffic.
+  * **Redundancy and Capacity:** `replicas = 2` or `3` (or legacy `enable_redundancy = true`, which defaults `replicas` to `2`) provides active/standby keepalived failover with an N-peer converging VIP handoff (`hcloud-alias-selfheal.timer` converges drifted VIP ownership every 20 seconds on the active VRRP master with zero API calls on standbys; `hcloud-alias-failover.sh` clears the VIP from whichever peers hold it, preserves non-VIP aliases, serializes with `flock`, and recovers stranded/unowned VIPs). Only one router handles egress at a time: [Hetzner network routes](https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/network_route) do not allow duplicate destinations for ECMP across peers. Size `server_type` for peak throughput, packets per second, and connection tracking load on a single router. Include external storage traffic when it uses this egress path; storage reached directly over private networking does not necessarily traverse the NAT router.
+  * **Recovery Behavior:** Keepalived instances start in `BACKUP` state with `nopreempt`. A recovered higher-priority router does not take over from a healthy active router, so egress remains in the failover location until another failover or an operator-directed switch. Recovery alone does not cause automatic failback, and manually moving it back is not required merely because the original router recovered.
   * **Private Bastion Mode:** Set `use_private_nat_router_bastion = true` to use the NAT router's private IP as the SSH bastion instead of its public IP. This allows hardening the NAT router to be egress-only (no inbound ports on the public IP). Requires the operator to have network-level access to the private network (e.g. via Tailscale, Cloudflare Tunnel, WireGuard).
   * **Configuration:**
     * `server_type`: The Hetzner server type for the NAT router
-    * `location`: The location where the NAT router should be deployed
+    * `location`: The primary Hetzner location for the NAT router (used for replica 0 when `locations` is empty)
     * `labels`: (Optional) Additional labels for the NAT router
-    * `enable_sudo`: (Optional, default: false) Enable sudo access for the nat-router user
-    * `enable_redundancy`: (Optional, default: false) Deploy two NAT routers with keepalived for active/standby failover, not load sharing or additional egress capacity
-    * `standby_location`: (Optional, default: "") Location for the standby NAT router; required when `enable_redundancy` is true
-    * `extra_runcmd`: (Optional, default: []) List of extra shell commands to run as root after the NAT router's cloud-init completes. Terraform reruns these commands when the list changes, so keep them idempotent. Useful for installing additional packages, fetching certificates, or running custom setup scripts.
+    * `enable_sudo`: (Optional, default: `false`) Enable sudo access for the `nat-router` user
+    * `enable_redundancy`: (Optional, default: `false`) Legacy toggle for 2-replica active/standby failover (`replicas = 2` when `replicas` is null). Cannot be combined with `replicas = 1`.
+    * `standby_location`: (Optional, default: `""`) Location for the second NAT router when using `enable_redundancy = true` without `locations`
+    * `replicas`: (Optional, default: `null`) Number of NAT router replicas (`1` to `3`). Defaults to `1`, or `2` when `enable_redundancy = true`. Requires `nat_router_hcloud_token` when `replicas > 1`.
+    * `locations`: (Optional, default: `[]`) Per-replica Hetzner locations list whose length must match the effective replica count when non-empty.
+    * `enable_placement_group`: (Optional, default: `false`) Opt-in spread placement group (`${cluster_name}-nat-router`) for physical host anti-affinity across NAT router replicas without replacing existing NAT router servers. Counts against Hetzner's 50-placement-group project cap.
+    * `extra_runcmd`: (Optional, default: `[]`) List of extra shell commands to run as root after the NAT router's cloud-init completes. Terraform reruns these commands when the list changes, so keep them idempotent. Useful for installing additional packages, fetching certificates, or running custom setup scripts.
   * **Port Forwarding:** When the control plane LB has no public interface (`control_plane_load_balancer_enable_public_network = false`), the NAT router automatically configures iptables rules to forward incoming traffic on port 6443 to the control plane LB's private IP. This allows external kubectl access while keeping the control plane LB completely private.
 
 * **`use_private_nat_router_bastion` (Boolean, Optional):**
@@ -3444,9 +3477,15 @@ These variables are part of the current v3 module contract and should be conside
   * **Ingress ownership:** On RKE2 v1.36+, kube-hetzner sets `ingress-controller: [none]` in both bootstrap and managed server configuration. This disables the distribution's bundled ingress charts; `ingress_controller` still selects KH's controller. Older pinned server configuration stays unchanged. An explicit `control_planes_custom_config` override remains the operator's responsibility.
   * **Gateway CRD ownership:** For a resolved initial RKE2 v1.37+ version, KH also disables the independent `rke2-gateway-api-crd` chart, including when no KH Gateway provider is enabled. `gateway_api_version` and KH's provider selection remain authoritative. This is based on the initial version, not a running version changed later by automated upgrades. Before changing an existing cluster that already installed the bundled chart, follow the [ownership handover guidance](upgrades.md#rke2-bundled-gateway-api-crds); do not blindly uninstall CRDs or downgrade their schema.
 
+* **`rke2_bootstrap_version` (String, Optional):**
+  * **Default:** `""`.
+  * **Purpose:** Pins an exact RKE2 release tag (for example `"v1.36.7+rke2r1"`) for initial node and autoscaler bootstrap while System Upgrade Controller continues following `rke2_channel`.
+  * **Constraints:** Requires `rke2_version = ""` (recall `rke2_version` defaults to `"v1.32.5+rke2r1"`). When `rke2_channel` is an explicit minor line (such as `"v1.36"`), `rke2_bootstrap_version` must match that minor version.
+  * **Integrity:** Verified against the module's reviewed digest manifest or `rke2_artifact_sha256` (with official release checksum publication fallback for unpinned architectures).
+
 * **`rke2_artifact_sha256` (Map of Strings, Optional):**
   * **Default:** `{}`.
-  * **Purpose:** Supplies independently reviewed `amd64` and/or `arm64` SHA-256 pins for an exact `rke2_version` not present in the module's reviewed release manifest.
+  * **Purpose:** Supplies independently reviewed `amd64` and/or `arm64` SHA-256 pins for an exact `rke2_version` or `rke2_bootstrap_version` not present in the module's reviewed release manifest.
   * **Compatibility:** Missing architectures preserve existing custom-version behavior by selecting one exact asset digest from that exact official release's checksum publication. A configured digest remains independently pinned. The verified tarball is handed to the pinned official installer through `INSTALL_RKE2_ARTIFACT_PATH`; RKE2 remains on the tar method and never falls back to runtime RPM installation.
 
 * **`cluster_ipv6_cidr` / `service_ipv6_cidr` (String, Optional):**
@@ -3493,7 +3532,7 @@ These variables are part of the current v3 module contract and should be conside
 
 * **`nat_router_hcloud_token` (String, Optional, Sensitive):**
   * **Default:** `""`.
-  * **Purpose:** Token used by redundant NAT routers to reassign IPs.
+  * **Purpose:** Read/write Hetzner Cloud API token used by redundant NAT routers (`enable_redundancy = true` or `replicas > 1`) to reassign the NAT VIP alias IP.
 
 * **`nat_router_subnet_index` (Number, Optional):**
   * **Default:** `200`.

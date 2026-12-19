@@ -29,7 +29,7 @@ module "kube-hetzner" {
   source = "kube-hetzner/kube-hetzner/hcloud"
   #    When using the terraform registry as source, you can optionally specify a version number.
   #    See https://registry.terraform.io/modules/kube-hetzner/kube-hetzner/hcloud for the available versions
-  # version = "3.3.0"
+  # version = "3.4.0"
   # 2. For local dev, path to the git repo
   # source = "../../kube-hetzner/"
   # 3. If you want to use the latest main branch (see https://developer.hashicorp.com/terraform/language/modules/sources#github), use
@@ -50,9 +50,14 @@ module "kube-hetzner" {
   # docs/v3-topology-recommendations.md
 
   # Customize the SSH port before creating nodes (by default 22).
-  # Changing this later does not migrate existing listeners and can interrupt SSH.
-  # Lifecycle limits and recovery: docs/ssh.md#ssh-port-lifecycle
+  # On existing clusters, do NOT jump ssh_port in a single apply: follow the 3-step
+  # zero-lockout migration with ssh_additional_ports and enable_ssh_port_reconcile.
+  # Lifecycle, migration workflow, and recovery: docs/ssh.md#ssh-port-lifecycle
   # ssh_port = 2222
+  # Up to 4 unique additional SSH ports (1..65535, excluding ssh_port) allowed alongside ssh_port:
+  # ssh_additional_ports = []
+  # Reconcile /etc/ssh/sshd_config.d/kube-hetzner.conf, SELinux ssh_port_t, and listeners in place:
+  # enable_ssh_port_reconcile = false
 
   # * Your ssh public key
   ssh_public_key = file("~/.ssh/id_ed25519.pub")
@@ -197,6 +202,7 @@ module "kube-hetzner" {
   # control-plane and agent nodepool. Keep
   # subnet_count large enough for nodepool subnets plus any additional
   # module-created subnets such as NAT router and vSwitch.
+  # subnet_count = 256
   #
   # Optional compact/shared subnet layout:
   # network_subnet_mode = "shared"
@@ -465,16 +471,18 @@ module "kube-hetzner" {
       # /var/longhorn
       # longhorn_mount_path = "/var/lib/longhorn"
 
-      # Optional: attach one or more additional Hetzner Volumes per node.
+      # Optional: attach one or more additional Hetzner Volumes per node (pool-level or per-node in `nodes`).
+      # Set format = false (and omit mount_path) for raw, unformatted, unmounted block devices
+      # (for example Longhorn V2 SPDK, Ceph, ZFS, or custom LVM).
       # attached_volumes = [
       #   {
       #     size       = 50
       #     mount_path = "/var/lib/extra-data"
-      #     filesystem = "xfs"  # ext4 or xfs
+      #     filesystem = "xfs"  # ext4 or xfs (default: ext4; used when format = true)
       #   },
       #   {
-      #     size       = 20
-      #     mount_path = "/var/lib/backups"
+      #     size   = 100
+      #     format = false  # raw block device; mount_path must be omitted when format = false
       #   }
       # ]
 
@@ -605,20 +613,20 @@ module "kube-hetzner" {
   # enable_load_balancer_monitoring = true
 
 
-  # Setup a NAT router, and automatically disable public ips on all control plane and agent nodes.
+  # Setup a NAT router tier (1 to 3 replicas), and automatically disable public IPs on all control plane and agent nodes.
   # To use this, you must also set enable_control_plane_load_balancer = true unless
   # node_transport_mode = "tailscale" provides the API/kubeconfig path through the tailnet.
-  # The NAT router will also function as bastion. This makes securing the cluster
-  # easier, as all public traffic passes through a single strongly secured node. It does
-  # however also introduce a single point of failure, so if you need high-availability on your
-  # egress, you should consider other configurations.
-  # Set enable_redundancy = true to deploy two keepalived routers for active/standby failover,
-  # not additional capacity: one router handles all egress routed through the NAT gateway.
-  # The default route has a single gateway, not ECMP/load sharing across the pair.
+  # The NAT router also functions as a bastion. This makes securing the cluster
+  # easier, as all public traffic passes through a strongly secured router tier.
+  # A single replica (replicas = 1) introduces a single point of failure for egress.
+  # Set replicas = 2 or 3 (or legacy enable_redundancy = true for 2 replicas) to deploy
+  # keepalived active/standby failover with N-peer converging VIP handoff and a 20-second
+  # active-master self-heal timer (not additional capacity: one router handles all egress
+  # routed through the NAT gateway at a time; Hetzner network routes do not allow ECMP).
   # Size server_type for peak throughput, packets per second, and connection tracking load
   # on one router, including external storage traffic when it uses this egress path.
-  # Both routers use BACKUP with nopreempt: a recovered higher-priority router does not
-  # take over from a healthy active router. Traffic stays at the failover location until
+  # Keepalived instances use BACKUP with nopreempt: a recovered higher-priority router does
+  # not take over from a healthy active router. Traffic stays at the failover location until
   # another failover or an operator-directed switch; recovery alone does not move it back.
   #
   # Hetzner removed the DHCP Router option from private networks on 2025-08-11, so the module
@@ -627,15 +635,18 @@ module "kube-hetzner" {
   #
   #
   # nat_router = {
-  #   server_type       = "cax21"
-  #   location          = "nbg1"
-  #   enable_sudo       = false   # optional, default to false. Set to true to add nat-router user to the sudo'ers. Note that ssh as root is disabled.
-  #   enable_redundancy = true    # optional, default to false. Enable failover for the NAT router.
-  #   standby_location  = "fsn1"  # optional, default to "". Must be set if enable_redundancy is true.
-  #   labels            = {}      # optionally add labels. Module-owned provisioner/engine/cluster/role labels are still enforced.
-  #   extra_runcmd      = []      # optional, list of extra shell commands to run as root after NAT router cloud-init; changes rerun via Terraform SSH.
+  #   server_type            = "cax21"
+  #   location               = "nbg1"
+  #   enable_sudo            = false   # optional, default false. Set true to add nat-router user to sudoers. Note that ssh as root is disabled.
+  #   enable_redundancy      = false   # optional, legacy toggle for 2 replicas (cannot combine with replicas = 1).
+  #   standby_location       = ""      # optional, second location when enable_redundancy = true and locations is empty.
+  #   replicas               = 2       # optional, 1..3 (defaults to 1, or 2 when enable_redundancy = true).
+  #   locations              = ["nbg1", "fsn1"] # optional per-replica Hetzner locations matching effective replica count.
+  #   enable_placement_group = false   # optional, opt-in spread placement group for physical host anti-affinity without replacing existing NAT servers.
+  #   labels                 = {}      # optionally add labels. Module-owned provisioner/engine/cluster/role labels are still enforced.
+  #   extra_runcmd           = []      # optional, list of extra shell commands to run as root after NAT router cloud-init; changes rerun via Terraform SSH.
   # }
-  # nat_router_hcloud_token = ""  # optional, default to "". Must be set if enable_redundancy is true. This token needs read/write to change the private alias ip in the nat_router subnetwork for failover
+  # nat_router_hcloud_token = ""  # optional, default "". Must be set if enable_redundancy = true or replicas > 1. Needs read/write to update the NAT VIP alias IP.
   # use_private_nat_router_bastion = true    # Use NAT router's private IP as bastion. Requires operator access to the private network (e.g. Tailscale, WireGuard).
 
 
@@ -689,6 +700,10 @@ module "kube-hetzner" {
   #    # kubelet_args = ["kube-reserved=cpu=50m,memory=300Mi,ephemeral-storage=1Gi", "system-reserved=cpu=250m,memory=300Mi"]
   #    # swap_size = "2G"
   #    # zram_size = "2G"
+  #    # Optional cloud-init hooks (matching static pools); extra_runcmd runs before install-k8s-agent.sh
+  #    # so hugepages, sysctl, or kernel modules apply before kubelet starts. Keep payloads within 32 KiB.
+  #    # extra_write_files = []
+  #    # extra_runcmd      = []
   #  }
   # ]
   #
@@ -877,9 +892,10 @@ module "kube-hetzner" {
   # enable_robot_ccm = false
 
   # To connect the Hetzner Cloud network to Robot servers via vSwitch subnet, create the vSwitch and set its ID to the `vswitch_id` (number).
-  # Note that the VLAN ID is not the same as vSwitch ID. The vSwitch-subnet is assigned to 10.201.0.0/16 by default, can be changed via var.vswitch_subnet_index.
+  # Note that the VLAN ID is not the same as vSwitch ID. The vSwitch-subnet is assigned to 10.201.0.0/16 by default, can be changed via vswitch_subnet_index.
   # The vSwitch subnet is not created when the value is null. Default: null
   # vswitch_id = null
+  # vswitch_subnet_index = 201
   # Expose Cloud Network routes to the coupled Robot vSwitch when kube-hetzner creates the primary Network. Default: true.
   # For existing_network, enable route exposure on that Network manually or set this to false.
   # expose_routes_to_vswitch = true
@@ -1132,10 +1148,14 @@ module "kube-hetzner" {
   # Trigger k3s/rke2 config updates through Kured's reboot sentinel instead of immediate service restarts.
   # kubernetes_config_updates_use_kured_sentinel = true
 
-  # Allows you to specify the k3s version. If defined, supersedes k3s_channel.
+  # Allows you to specify the k3s version. If defined, supersedes k3s_channel for both bootstrap and upgrades.
   # See https://github.com/k3s-io/k3s/releases for the available versions.
   # k3s_version = "v1.34.6+k3s1"
-  # Optional independent pins for exact versions not reviewed in this module release.
+  # Optional exact k3s release tag for initial node/autoscaler bootstrap only while System Upgrade
+  # Controller keeps tracking k3s_channel. Mutually exclusive with k3s_version; must match
+  # k3s_channel's minor version when k3s_channel is an explicit minor line (such as "v1.36").
+  # k3s_bootstrap_version = ""
+  # Optional independent pins for exact versions (k3s_version or k3s_bootstrap_version) not reviewed in this module release.
   # Missing architectures use that exact official release's checksum publication.
   # k3s_artifact_sha256 = {
   #   amd64 = "<64-character SHA-256 from independently reviewed official release provenance>"
@@ -1948,7 +1968,10 @@ replicas: 3
   # On v1.36+, KH disables RKE2's bundled ingress and manages the selected controller.
   # rke2_channel = "v1.36"
   # rke2_version = ""
-  # Optional independent pins for exact versions not reviewed in this module release.
+  # Optional exact RKE2 release tag for initial node/autoscaler bootstrap only while System Upgrade
+  # Controller keeps tracking rke2_channel. Requires rke2_version = "" and matching minor when rke2_channel is a minor line.
+  # rke2_bootstrap_version = ""
+  # Optional independent pins for exact versions (rke2_version or rke2_bootstrap_version) not reviewed in this module release.
   # Missing architectures use that exact official release's checksum publication.
   # rke2_artifact_sha256 = {
   #   amd64 = "<64-character SHA-256 from independently reviewed official release provenance>"

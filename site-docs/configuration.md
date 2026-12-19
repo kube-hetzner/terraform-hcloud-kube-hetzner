@@ -12,6 +12,8 @@
 - `source`
 - `version`
 - `ssh_port`
+- `ssh_additional_ports`
+- `enable_ssh_port_reconcile`
 - `ssh_public_key`
 - `ssh_private_key`
 - `ssh_additional_public_keys`
@@ -36,6 +38,7 @@
 - `firewall_ssh_source`
 - `network_ipv4_cidr`
 - `network_subnet_mode`
+- `subnet_count`
 - `cluster_ipv4_cidr`
 - `service_ipv4_cidr`
 - `cluster_ipv6_cidr`
@@ -90,6 +93,7 @@
 - `hetzner_ccm_version`
 - `enable_robot_ccm`
 - `vswitch_id`
+- `vswitch_subnet_index`
 - `expose_routes_to_vswitch`
 - `extra_robot_nodes`
 - `hetzner_csi_version`
@@ -126,6 +130,7 @@
 - `kured_options`
 - `kubernetes_config_updates_use_kured_sentinel`
 - `k3s_version`
+- `k3s_bootstrap_version`
 - `k3s_artifact_sha256`
 - `k3s_channel`
 - `system_upgrade_controller_version`
@@ -209,6 +214,7 @@
 - `myipv4_ref`
 - `rke2_channel`
 - `rke2_version`
+- `rke2_bootstrap_version`
 - `rke2_artifact_sha256`
 - `longhorn_version`
 - `rancher_version`

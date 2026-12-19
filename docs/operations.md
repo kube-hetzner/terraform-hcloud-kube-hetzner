@@ -206,6 +206,16 @@ Kube-hetzner rejects in-place replacement or disablement of its Terraform-manage
 
 See [Rancher's HA documentation](https://rancher.com/docs/k3s/latest/en/installation/ha-embedded/).
 
+### NAT Router High Availability (1–3 Replicas)
+
+`nat_router` supports 1 to 3 replicas via `nat_router.replicas` (defaults to `1`, or `2` when legacy `enable_redundancy = true`), optional per-replica Hetzner locations via `nat_router.locations` (length matching the effective replica count), and an opt-in spread placement group via `nat_router.enable_placement_group = true` for physical host anti-affinity without replacing existing NAT router servers.
+
+For multi-replica NAT tiers (`replicas > 1`), `keepalived` coordinates active/standby failover with an N-peer converging VIP handoff (`hcloud-alias-failover.sh` removes the VIP from whichever peers hold it, preserves non-VIP aliases, serializes concurrent transitions with `flock`, and recovers stranded/unowned VIPs) and `hcloud-alias-selfheal.timer` (reconciles drifted VIP ownership every 20 seconds on the active VRRP master with zero Hetzner API calls from standbys). Scaling replicas (for example `2` to `3`) also re-renders `keepalived.conf` via `wait-for-private-ip.service` during reconciliation. One active router handles egress at a time (`nopreempt` prevents automatic failback on recovery).
+
+## Bootstrap Version Overrides
+
+When following a release channel (`k3s_channel` or `rke2_channel` with `rke2_version = ""`) with System Upgrade Controller enabled, set `k3s_bootstrap_version` or `rke2_bootstrap_version` to pin the exact release tag used for initial node and autoscaler bootstrap (verified against reviewed digests or `*_artifact_sha256` / official checksums) while System Upgrade Controller continues tracking the configured channel. Bootstrap overrides are mutually exclusive with `k3s_version` / `rke2_version` and must match the minor version when paired with an explicit minor channel (such as `"v1.36"`).
+
 ---
 
 ## Dedicated Servers

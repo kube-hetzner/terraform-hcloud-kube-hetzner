@@ -27,42 +27,87 @@ Then set `private_key = null` in your kube.tf file, as it will be read from the 
 
 ## SSH port lifecycle
 
-Choose `ssh_port` before creating nodes. It configures sshd and the SELinux
-custom-port label through first-boot cloud-init. Existing static nodes ignore
-changes to that cloud-init data, while Terraform's SSH connections and the
-managed firewall rule use the newly configured port. Changing the variable
-alone is **not an in-place SSH-port migration**: it can remove public SSH access
-or fail partway through an apply. Extra firewall rules or private/overlay access
-may preserve an old-port path; do not assume every path is lost or still usable.
+Choose `ssh_port` before creating nodes whenever possible. At cluster creation,
+it configures `sshd`, SELinux `ssh_port_t` labeling, the managed firewall rule,
+and NAT router fail2ban.
 
-The NAT router is not an exception that safely migrates in place: changing its
-SSH connection contract triggers router replacement. This does not migrate
-existing control-plane or agent listeners behind it. Existing autoscaler nodes
-also keep their old configuration; nodes created after an updated autoscaler
-configuration is deployed can use the new port, leaving a mixed-port fleet.
+**Warning — do not jump `ssh_port` in a single step on an existing cluster:**
+Changing `ssh_port` alone without staging updates Terraform's SSH connection
+settings and the managed firewall rule before existing node listeners have been
+migrated. That can drop public SSH access or fail partway through an apply, and
+already-running autoscaler nodes retain their launch-time configuration until
+recycled. Extra firewall rules or private/overlay access may preserve an old-port
+path; do not assume every path is lost or still usable.
 
-If you changed the port unintentionally:
+### Staged zero-lockout `ssh_port` migration
+
+Use `ssh_additional_ports` (up to 4 unique ports excluding `ssh_port`) and
+`enable_ssh_port_reconcile` to migrate an existing cluster in three safe steps:
+
+1. **Stage the new port alongside the existing one:**
+   Keep `ssh_port` at its current value (for example `22`) and add the target
+   port to `ssh_additional_ports`:
+
+   ```tf
+   ssh_port             = 22
+   ssh_additional_ports = [2222]
+   ```
+
+   Run `terraform plan` and `terraform apply`. While `ssh_additional_ports` is
+   non-empty, kube-hetzner opens the additional ports in the managed firewall,
+   updates autoscaler cloud-init (preventing a mixed-port fleet on new
+   scale-outs), and reconciles existing static control planes, agents
+   (`terraform_data.ssh_port_reconcile`), and NAT routers in place without
+   replacing NAT router servers. Reconciliation adds SELinux `ssh_port_t`
+   labels, updates `/etc/ssh/sshd_config.d/kube-hetzner.conf`, runs `sshd -t`,
+   restarts `sshd`, verifies `ss -tlnH` listeners on every configured port, and
+   rolls back automatically on any failure. Verify SSH connectivity on the new
+   port before proceeding.
+2. **Swap `ssh_port` while keeping the old port open:**
+   Promote the new port to `ssh_port` and move the old port into
+   `ssh_additional_ports`:
+
+   ```tf
+   ssh_port             = 2222
+   ssh_additional_ports = [22]
+   ```
+
+   Run `terraform plan` and `terraform apply`. Terraform connections switch to the
+   new primary port while the old port remains allowed on the firewall and
+   `sshd` listeners during cutover. Drain/recycle any autoscaler nodes launched
+   before Step 1 if they must also move off the old port.
+3. **Retire the old port:**
+   Clear `ssh_additional_ports` and enable `enable_ssh_port_reconcile` so static
+   nodes and NAT routers remove the old port from `sshd` (and fail2ban on NAT
+   routers) while keeping `ssh_port` verified:
+
+   ```tf
+   ssh_port                  = 2222
+   ssh_additional_ports      = []
+   enable_ssh_port_reconcile = true
+   ```
+
+   Run `terraform plan` and `terraform apply`, then verify SSH access on the new
+   port. You may keep `enable_ssh_port_reconcile = true` or set it back to
+   `false` afterwards.
+
+### Recovery if `ssh_port` was changed abruptly without staging
 
 1. Restore the original `ssh_port` value in your Terraform configuration and
    generate and review a fresh plan. Do not reuse a plan saved with the new port.
 2. Check that the planned firewall rule matches the port the affected nodes
    still listen on, retaining the intended source CIDRs. Review all other
-   actions, especially NAT-router replacements and partially completed changes,
-   before deciding whether to apply. If planning fails on SSH-dependent work,
-   stop and use a separately verified management/recovery path; do not force a
-   full apply or blindly edit state.
+   actions, especially partially completed changes, before deciding whether to
+   apply. If planning fails on SSH-dependent work, stop and use a separately
+   verified management/recovery path; do not force a full apply or blindly edit
+   state.
 3. Inventory nodes created or manually changed while the new value was active,
    including autoscaled nodes. Restoring the old rule may help unchanged nodes
    but can strand new-port nodes. Verify reachability per node; **restoring the
    variable does not automatically recover every node**.
-
-An intentional migration requires coordinated old/new firewall allowances and
-listeners, persistent SELinux configuration, verification on the new port,
-rollback, and coverage of NAT bastions and autoscaled nodes before retiring
-the old port. Do not remove the server `user_data` lifecycle ignore or replay
-arbitrary cloud-init commands as a shortcut. This warning mitigates the risk;
-it does not resolve the migration defect tracked in
-[#2285](https://github.com/mysticaltech/terraform-hcloud-kube-hetzner/issues/2285).
+4. Once all nodes are reachable again, follow the 3-step staged migration above.
+   Do not remove the server `user_data` lifecycle ignore or replay arbitrary
+   cloud-init commands as a shortcut.
 
 ## Firewall SSH source and changing IPs
 
