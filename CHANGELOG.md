@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade Notes
+
+- **Existing 2-replica NAT router clusters**: `terraform_data.nat_router_await_cloud_init` and `terraform_data.nat_router_config` replay once on apply to install the N-peer converging VIP handoff (`hcloud-alias-failover.sh`) and `hcloud-alias-selfheal.timer` with zero Hetzner server replacement. Single-router NAT clusters (`replicas = 1` / `enable_redundancy = false`) keep byte-identical templates ([issue #2282](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2282)).
+- **Existing `v1.37` channel clusters with `autoscaler_nodepools`**: Because the `v1.37` bootstrap channel manifest advances from `v1.37.3` to `v1.37.4`, clusters tracking `k3s_channel = "v1.37"` or `rke2_channel = "v1.37"` (with `rke2_version = ""`) that also define `autoscaler_nodepools` experience a one-time `terraform_data.configure_autoscaler` replay (zero server replacement). Clusters wanting to keep autoscaler bootstrap on `v1.37.3` can pin `k3s_bootstrap_version = "v1.37.3+k3s1"` or `rke2_bootstrap_version = "v1.37.3+rke2r1"`; all other clusters (`stable`, `latest`, `v1.36`, or exact pins) have zero diff.
+
+### 🔒 Security
+
+- Added official `v1.37.4+k3s1` and `v1.37.4+rke2r1` (`amd64` and `arm64`) SHA-256 digests and updated the `v1.37` bootstrap channel manifest to `v1.37.4`, retaining earlier reviewed digests and keeping `stable`, `latest`, and `v1.36` untouched.
+- Refreshed GPG-verified openSUSE MicroOS Tumbleweed x86 and ARM rolling image SHA-256 pins (`packer-template/hcloud-microos-snapshots.pkr.hcl` and `packer-template/security-bundle.sha256`).
+
+### 🚀 New Features
+
+- **N-replica self-healing NAT router**: Extended `nat_router` with `replicas` (`1` to `3`, defaulting to `1` or `2` when `enable_redundancy = true`), per-replica `locations`, and opt-in `enable_placement_group` (default `false` so existing NAT servers are untouched; enabling on live NAT routers briefly powers servers off/on in-place via Hetzner's placement-group API). Upgraded `hcloud-alias-failover.sh` (both cloud-init and reconcile paths) to an `flock`-serialized N-peer converging handoff that clears the VIP from whichever peers currently hold it, preserves non-VIP aliases, and recovers stranded/unowned VIPs or deleted peers; added `hcloud-alias-selfheal.timer` for 20-second active-master drift recovery with zero API calls on standbys; and re-rendered `keepalived.conf` via `wait-for-private-ip.service` when scaling replicas ([issue #2282](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2282); thanks `@clemlesne`).
+- **Staged zero-lockout `ssh_port` migration & in-place reconciliation**: Added `ssh_additional_ports` (up to 4 unique ports excluding `ssh_port`) and `enable_ssh_port_reconcile` (default `false`) across firewall rules, static and autoscaler cloud-init drop-ins, SELinux `ssh_port_t` labeling (preventing autoscaler fleet splits), in-place `terraform_data.ssh_port_reconcile` on static control planes and agents (`sshd -t`, `ss -tlnH` listener verification, and automatic rollback), and in-place NAT router SSH reconciliation without server replacement ([issue #2285](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2285); thanks `@clemlesne`).
+- **Autoscaler cloud-init hooks & raw block `attached_volumes`**: Added `extra_write_files` and `extra_runcmd` (executed before `install-k8s-agent.sh` so hugepages, sysctls, and kernel modules apply before `kubelet` starts) to `autoscaler_nodepools`. Added `format = optional(bool, true)` and optional `mount_path` when `format = false` to `attached_volumes` on control-plane and agent pools (pool-level and `nodes` map overrides) for raw, unformatted, unmounted block devices (such as Longhorn V2 SPDK, Ceph, ZFS, or custom LVM) ([issue #2310](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/issues/2310); thanks `@clemlesne`).
+- **Separate Kubernetes bootstrap version overrides**: Added `k3s_bootstrap_version` and `rke2_bootstrap_version` (default `""`) to pin the exact initial/autoscaler bootstrap release (verified against reviewed digests or `*_artifact_sha256` / official checksums) while System Upgrade Controller continues tracking `k3s_channel` / `rke2_channel`. Mutually exclusive with `k3s_version` / `rke2_version` and requires minor-version alignment with explicit minor channels ([discussion #2317](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/discussions/2317); thanks `@loxy`).
+
+### 🔧 Changes
+
+- Bumped `astral-sh/setup-uv` CI action from `v7.6.0` to `v10.4.2` ([PR #2327](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/pull/2327)).
+
+### 📚 Documentation
+
+- Documented the 3-step zero-lockout `ssh_port` migration workflow in [`docs/ssh.md`](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/ssh.md#ssh-port-lifecycle), N-replica NAT router operations and bootstrap overrides in [`docs/operations.md`](https://github.com/kube-hetzner/terraform-hcloud-kube-hetzner/blob/master/docs/operations.md), and synchronized variable/example/generated docs (`docs/llms.md`, `kube.tf.example`, `docs/terraform.md`, `site-docs/`, and release baseline references) for `v3.4.0`.
+
 ## [3.3.0] - 2026-12-15
 
 ### ⚠️ Upgrade Notes

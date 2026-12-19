@@ -66,20 +66,25 @@ def ingress_expression(repo, filename):
 def configuration(repo):
     variables = [text for kind, text in source_nodes(repo, "variables.tf", "block")
                  if kind == "variable" and any(text.startswith(f'variable "{name}"')
-                     for name in ("k3s_channel", "k3s_version", "rke2_channel", "rke2_version",
+                     for name in ("k3s_channel", "k3s_version", "k3s_bootstrap_version",
+                                  "rke2_channel", "rke2_version", "rke2_bootstrap_version",
                                   "control_planes_custom_config", "ingress_controller",
                                   "gateway_api_version", "cilium_gateway_api_enabled",
                                   "traefik_provider_kubernetes_gateway_enabled"))]
     conditions = [text for kind, text in source_nodes(repo, "validation-contract.tf", "block")
-                  if kind == "precondition" and any(f'"When {d}_version is empty' in text
-                                                   for d in ("k3s", "rke2"))]
+                  if kind == "precondition" and any(
+                      marker in text for d in ("k3s", "rke2") for marker in (
+                          f'"When {d}_version is empty',
+                          f'"{d}_bootstrap_version cannot be set together',
+                          f'"When {d}_channel is an explicit minor channel',
+                      ))]
     names = {f"{d}_{suffix}" for d in ("k3s", "rke2") for suffix in
              ("channel_release_manifest", "release_sha256_manifest", "initial_version", "reviewed_sha256")}
     names.update(("disable_rke2_extras", "rke2_ingress_config"))
     names.update(("gateway_api_crds_version", "gateway_api_crds_enabled", "gateway_api_standard_crds_resources"))
     # Preserve expression spelling, including quoted tuple elements, via AST positions.
     locals_source = [text for name, text in source_nodes(repo, "locals.tf", "attribute") if name in names]
-    assert len(variables) == 9 and len(conditions) == 2 and len(locals_source) == 13
+    assert len(variables) == 11 and len(conditions) == 6 and len(locals_source) == 13
     outputs = {}
     for distro, template in (("k3s", "plans.yaml.tpl"), ("rke2", "plans_rke2.yaml.tpl")):
         outputs[distro] = {
@@ -155,8 +160,8 @@ def main():
         print(f"PASS {args.cli}: defaults unchanged; RKE2 exact default still overrides channel")
 
         minor_channels = {
-            "k3s": {"v1.36": "v1.36.3+k3s1", "v1.37": "v1.37.3+k3s1"},
-            "rke2": {"v1.36": "v1.36.3+rke2r1", "v1.37": "v1.37.3+rke2r1"},
+            "k3s": {"v1.36": "v1.36.3+k3s1", "v1.37": "v1.37.4+k3s1"},
+            "rke2": {"v1.36": "v1.36.3+rke2r1", "v1.37": "v1.37.4+rke2r1"},
         }
         for distro, minors in minor_channels.items():
             release = minors["v1.36"]
@@ -187,6 +192,29 @@ def main():
         assert preserved["version"] == "v1.33.13+k3s2"
         assert preserved["plans"].count("channels/v1.33") == 2
         print(f"PASS {args.cli}: K3s v1.33 preservation channel")
+
+        # Separate bootstrap version overrides (#2317): pin initial/autoscaler bootstrap while SUC follows channel
+        k3s_boot = plan({"k3s_channel": "v1.36", "k3s_bootstrap_version": "v1.36.7+k3s1"})["k3s"]
+        assert k3s_boot["version"] == "v1.36.7+k3s1"
+        assert set(k3s_boot["digests"]) == {"amd64", "arm64"}
+        assert k3s_boot["plans"].count("channel: https://update.k3s.io/v1-release/channels/v1.36") == 2
+        k3s_boot_unlisted = plan({"k3s_channel": "v1.35", "k3s_bootstrap_version": "v1.35.4+k3s1"})["k3s"]
+        assert k3s_boot_unlisted["version"] == "v1.35.4+k3s1"
+        assert k3s_boot_unlisted["plans"].count("channel: https://update.k3s.io/v1-release/channels/v1.35") == 2
+        rke2_boot = plan({"rke2_version": "", "rke2_channel": "v1.36", "rke2_bootstrap_version": "v1.36.7+rke2r1"})["rke2"]
+        assert rke2_boot["version"] == "v1.36.7+rke2r1"
+        assert set(rke2_boot["digests"]) == {"amd64", "arm64"}
+        assert rke2_boot["plans"].count("channel: https://update.rke2.io/v1-release/channels/v1.36") == 2
+        assert rke2_boot["bootstrap_ingress"] == {"disable": ["rke2-ingress-nginx"], "ingress-controller": ["none"]}
+        plan({"k3s_version": "v1.36.3+k3s1", "k3s_bootstrap_version": "v1.36.7+k3s1"},
+             "k3s_bootstrap_version cannot be set together with k3s_version")
+        plan({"rke2_bootstrap_version": "v1.36.7+rke2r1"},
+             "rke2_bootstrap_version cannot be set together with rke2_version")
+        plan({"k3s_channel": "v1.36", "k3s_bootstrap_version": "v1.37.3+k3s1"},
+             "must match that same minor version")
+        plan({"rke2_version": "", "rke2_channel": "v1.36", "rke2_bootstrap_version": "v1.37.3+rke2r1"},
+             "must match that same minor version")
+        print(f"PASS {args.cli}: k3s/rke2_bootstrap_version separates bootstrap pin from live SUC channel with mutual-exclusion & minor-alignment guards")
         for version in ("v1.35.0+rke2r1", "v1.36.0+rke2r1", "v1.37.0+rke2r1"):
             result = plan({"rke2_version": version})["rke2"]
             expected = {"disable": legacy_ingress["disable"] + (["rke2-gateway-api-crd"] if "v1.37." in version else [])}

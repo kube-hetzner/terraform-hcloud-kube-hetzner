@@ -94,10 +94,22 @@ locals {
     if(nodepool.network_scope == "primary" ? 0 : coalesce(nodepool.network_id, 0)) == 0
   ]
 
-  validation_nat_router_locations = var.nat_router == null ? [] : compact([
-    var.nat_router.location,
-    try(var.nat_router.standby_location, "")
-  ])
+  validation_nat_router_replica_count = var.nat_router == null ? 0 : (
+    try(var.nat_router.replicas, null) != null
+    ? var.nat_router.replicas
+    : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)
+  )
+
+  validation_nat_router_is_redundant = local.validation_nat_router_replica_count > 1
+
+  validation_nat_router_locations = var.nat_router == null ? [] : (
+    length(try(var.nat_router.locations, [])) > 0
+    ? compact(var.nat_router.locations)
+    : compact([
+      var.nat_router.location,
+      local.validation_nat_router_is_redundant ? try(var.nat_router.standby_location, "") : ""
+    ])
+  )
 
   validation_all_locations = concat(
     local.validation_control_plane_locations,
@@ -387,7 +399,7 @@ locals {
         (nodepool.network_scope == "primary" ? 0 : coalesce(nodepool.network_id, 0)) == network_id ? nodepool.max_nodes : 0
       ]))
       ) + (
-      network_id == 0 && var.nat_router != null ? (try(var.nat_router.enable_redundancy, false) ? 2 : 1) : 0
+      network_id == 0 ? local.validation_nat_router_replica_count : 0
       ) + (
       network_id == 0 && var.enable_control_plane_load_balancer ? 1 : 0
       ) + (
@@ -425,9 +437,12 @@ locals {
   ])
 
   validation_module_created_placement_group_count = (
-    local.control_plane_placement_compat_groups +
-    length(local.control_plane_groups) +
-    local.agent_placement_compat_groups +
-    length(local.agent_placement_groups)
+    (var.enable_placement_groups ? (
+      local.control_plane_placement_compat_groups +
+      length(local.control_plane_groups) +
+      local.agent_placement_compat_groups +
+      length(local.agent_placement_groups)
+    ) : 0) +
+    (var.nat_router != null && try(var.nat_router.enable_placement_group, false) ? 1 : 0)
   )
 }

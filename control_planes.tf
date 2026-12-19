@@ -49,6 +49,9 @@ module "control_planes" {
   base_domain                   = var.base_domain
   ssh_keys                      = length(var.ssh_hcloud_key_label) > 0 ? concat([local.hcloud_ssh_key_id], data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.id) : [local.hcloud_ssh_key_id]
   ssh_port                      = var.ssh_port
+  ssh_additional_ports          = var.ssh_additional_ports
+  enable_ssh_port_reconcile     = var.enable_ssh_port_reconcile
+  ssh_max_auth_tries            = var.ssh_max_auth_tries
   ssh_public_key                = local.ssh_public_key
   ssh_private_key               = var.ssh_private_key
   ssh_additional_public_keys    = length(var.ssh_hcloud_key_label) > 0 ? concat(local.ssh_additional_public_keys, [for key in data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.public_key : trimspace(key)]) : local.ssh_additional_public_keys
@@ -373,6 +376,7 @@ locals {
         size              = volume.size
         mount_path        = volume.mount_path
         filesystem        = volume.filesystem
+        format            = volume.format
         automount         = volume.automount
         name              = volume.name
         labels            = volume.labels
@@ -878,13 +882,16 @@ resource "hcloud_volume" "attached_control_plane_volume" {
   name              = coalesce(each.value.name, "${var.cluster_name}-cp-${module.control_planes[each.value.node_key].name}-vol-${each.value.volume_idx}")
   size              = each.value.size
   server_id         = module.control_planes[each.value.node_key].id
-  automount         = each.value.automount
-  format            = each.value.filesystem
+  automount         = each.value.format ? each.value.automount : false
+  format            = each.value.format ? each.value.filesystem : null
   delete_protection = coalesce(each.value.delete_protection, var.enable_delete_protection.volume)
 }
 
 resource "terraform_data" "configure_attached_control_plane_volume" {
-  for_each = local.attached_control_plane_volumes
+  for_each = {
+    for k, v in local.attached_control_plane_volumes : k => v
+    if v.format
+  }
 
   triggers_replace = {
     control_plane_id = module.control_planes[each.value.node_key].id

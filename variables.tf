@@ -114,7 +114,7 @@ variable "microos_arm_snapshot_id" {
 }
 
 variable "ssh_port" {
-  description = "The SSH port configured at node creation and used by Terraform connections. Changing it does not migrate existing node listeners and can interrupt SSH access. See docs/ssh.md#ssh-port-lifecycle before changing it on an existing cluster."
+  description = "Primary SSH port configured on nodes and used by Terraform connections. For zero-lockout port changes on existing clusters, use a staged migration with ssh_additional_ports and enable_ssh_port_reconcile (see docs/ssh.md#ssh-port-lifecycle)."
   type        = number
   default     = 22
 
@@ -122,6 +122,29 @@ variable "ssh_port" {
     condition     = var.ssh_port >= 1 && var.ssh_port <= 65535 && floor(var.ssh_port) == var.ssh_port
     error_message = "The SSH port must be an integer between 1 and 65535."
   }
+}
+
+variable "ssh_additional_ports" {
+  description = "Additional TCP ports that sshd and the managed firewall allow alongside ssh_port. Use for zero-lockout staged SSH port migrations on existing clusters (Step 1: add the new port here; Step 2: swap ssh_port and keep the old port here while verifying access; Step 3: clear ssh_additional_ports with enable_ssh_port_reconcile = true). Also updates autoscaler cloud-init so newly created nodes do not split the fleet."
+  type        = list(number)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = (
+      length(var.ssh_additional_ports) <= 4 &&
+      length(distinct(var.ssh_additional_ports)) == length(var.ssh_additional_ports) &&
+      alltrue([for p in var.ssh_additional_ports : p != null ? (p >= 1 && p <= 65535 && floor(p) == p) : false])
+    )
+    error_message = "ssh_additional_ports must contain at most 4 unique integers between 1 and 65535."
+  }
+}
+
+variable "enable_ssh_port_reconcile" {
+  description = "When true (or whenever ssh_additional_ports is non-empty), reconcile /etc/ssh/sshd_config.d/kube-hetzner.conf, SELinux ssh_port_t labels, and sshd listeners in place across existing static control planes, agents, and NAT routers with sshd -t validation and automatic rollback on failure."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "ssh_public_key" {
@@ -631,22 +654,53 @@ variable "kubernetes_api_port" {
 
 
 variable "nat_router" {
-  description = "Do you want to pipe all egress through a single nat router which is to be constructed? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
+  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
   nullable    = true
   default     = null
   type = object({
-    server_type       = string
-    location          = string
-    labels            = optional(map(string), {})
-    enable_sudo       = optional(bool, false)
-    enable_redundancy = optional(bool, false)
-    standby_location  = optional(string, "")
-    extra_runcmd      = optional(list(string), [])
+    server_type            = string
+    location               = string
+    labels                 = optional(map(string), {})
+    enable_sudo            = optional(bool, false)
+    enable_redundancy      = optional(bool, false)
+    standby_location       = optional(string, "")
+    replicas               = optional(number, null)
+    locations              = optional(list(string), [])
+    enable_placement_group = optional(bool, false)
+    extra_runcmd           = optional(list(string), [])
   })
 
   validation {
-    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || try(var.nat_router.standby_location, "") != ""
-    error_message = "When nat_router.enable_redundancy is true, standby_location must be provided."
+    condition = var.nat_router == null ? true : (
+      try(var.nat_router.replicas, null) == null ? true : (floor(var.nat_router.replicas) == var.nat_router.replicas && var.nat_router.replicas >= 1 && var.nat_router.replicas <= 3)
+    )
+    error_message = "nat_router.replicas must be an integer between 1 and 3."
+  }
+
+  validation {
+    condition = var.nat_router == null ? true : (
+      !try(var.nat_router.enable_redundancy, false) ? true : (try(var.nat_router.replicas, null) == null ? true : var.nat_router.replicas >= 2)
+    )
+    error_message = "nat_router.enable_redundancy = true cannot be combined with nat_router.replicas = 1."
+  }
+
+  validation {
+    condition = var.nat_router == null ? true : (
+      !try(var.nat_router.enable_redundancy, false) ||
+      length(try(var.nat_router.locations, [])) > 0 ||
+      try(var.nat_router.standby_location, "") != ""
+    )
+    error_message = "When nat_router.enable_redundancy is true, standby_location (or nat_router.locations) must be provided."
+  }
+
+  validation {
+    condition = var.nat_router == null ? true : (
+      length(try(var.nat_router.locations, [])) == 0 ? true : (
+        length(var.nat_router.locations) == (try(var.nat_router.replicas, null) != null ? var.nat_router.replicas : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)) &&
+        alltrue([for loc in var.nat_router.locations : loc != null ? trimspace(loc) != "" : false])
+      )
+    )
+    error_message = "When nat_router.locations is non-empty, it must contain non-empty Hetzner location names matching the effective NAT router replica count."
   }
 
 }
@@ -659,7 +713,7 @@ variable "use_private_nat_router_bastion" {
 }
 
 variable "nat_router_hcloud_token" {
-  description = "API Token used by the nat-router to change ip assignment when nat_router.enable_redundancy is true."
+  description = "API Token used by the nat-router to change ip assignment when nat_router redundancy is enabled (enable_redundancy = true or replicas > 1)."
   type        = string
   default     = ""
   sensitive   = true
@@ -943,8 +997,9 @@ variable "control_plane_nodepools" {
     extra_runcmd          = optional(list(any), [])
     attached_volumes = optional(list(object({
       size              = number
-      mount_path        = string
+      mount_path        = optional(string, null)
       filesystem        = optional(string, "ext4")
+      format            = optional(bool, true)
       automount         = optional(bool, true)
       name              = optional(string, null)
       labels            = optional(map(string), {})
@@ -980,8 +1035,9 @@ variable "control_plane_nodepools" {
       extra_runcmd          = optional(list(any), [])
       attached_volumes = optional(list(object({
         size              = number
-        mount_path        = string
+        mount_path        = optional(string, null)
         filesystem        = optional(string, "ext4")
+        format            = optional(bool, true)
         automount         = optional(bool, true)
         name              = optional(string, null)
         labels            = optional(map(string), {})
@@ -1160,18 +1216,50 @@ variable "control_plane_nodepools" {
 
   validation {
     condition = alltrue(flatten([
-      for np in var.control_plane_nodepools : [
-        for vol in coalesce(np.attached_volumes, []) : (
-          vol.size >= 10 &&
-          vol.size <= 10240 &&
-          contains(["ext4", "xfs"], vol.filesystem) &&
-          can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-          !contains(split("/", vol.mount_path), "..") &&
-          !contains(split("/", vol.mount_path), ".")
-        )
-      ]
+      for np in var.control_plane_nodepools : concat(
+        [
+          for vol in coalesce(np.attached_volumes, []) : (
+            vol.size >= 10 &&
+            vol.size <= 10240 &&
+            (
+              vol.format ? (
+                contains(["ext4", "xfs"], vol.filesystem) && (
+                  vol.mount_path == null ? false : (
+                    can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                    !contains(split("/", vol.mount_path), "..") &&
+                    !contains(split("/", vol.mount_path), ".")
+                  )
+                )
+                ) : (
+                vol.mount_path == null || vol.mount_path == ""
+              )
+            )
+          )
+        ],
+        flatten([
+          for node in values(coalesce(np.nodes, {})) : [
+            for vol in coalesce(node.attached_volumes, []) : (
+              vol.size >= 10 &&
+              vol.size <= 10240 &&
+              (
+                vol.format ? (
+                  contains(["ext4", "xfs"], vol.filesystem) && (
+                    vol.mount_path == null ? false : (
+                      can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                      !contains(split("/", vol.mount_path), "..") &&
+                      !contains(split("/", vol.mount_path), ".")
+                    )
+                  )
+                  ) : (
+                  vol.mount_path == null || vol.mount_path == ""
+                )
+              )
+            )
+          ]
+        ])
+      )
     ]))
-    error_message = "Each attached_volumes entry in control_plane_nodepools must have size between 10 and 10240 GB, filesystem in [ext4,xfs], and a mount_path under /var without '.' or '..'."
+    error_message = "Each attached_volumes entry in control_plane_nodepools must have size between 10 and 10240 GB; formatted volumes (format = true) require filesystem in [ext4,xfs] and a mount_path under /var without '.' or '..', while raw block volumes (format = false) must omit mount_path."
   }
 
   validation {
@@ -1235,8 +1323,9 @@ variable "agent_nodepools" {
     extra_runcmd          = optional(list(any), [])
     attached_volumes = optional(list(object({
       size              = number
-      mount_path        = string
+      mount_path        = optional(string, null)
       filesystem        = optional(string, "ext4")
+      format            = optional(bool, true)
       automount         = optional(bool, true)
       name              = optional(string, null)
       labels            = optional(map(string), {})
@@ -1280,8 +1369,9 @@ variable "agent_nodepools" {
       extra_runcmd              = optional(list(any), [])
       attached_volumes = optional(list(object({
         size              = number
-        mount_path        = string
+        mount_path        = optional(string, null)
         filesystem        = optional(string, "ext4")
+        format            = optional(bool, true)
         automount         = optional(bool, true)
         name              = optional(string, null)
         labels            = optional(map(string), {})
@@ -1606,10 +1696,19 @@ variable "agent_nodepools" {
           for vol in coalesce(np.attached_volumes, []) : (
             vol.size >= 10 &&
             vol.size <= 10240 &&
-            contains(["ext4", "xfs"], vol.filesystem) &&
-            can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-            !contains(split("/", vol.mount_path), "..") &&
-            !contains(split("/", vol.mount_path), ".")
+            (
+              vol.format ? (
+                contains(["ext4", "xfs"], vol.filesystem) && (
+                  vol.mount_path == null ? false : (
+                    can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                    !contains(split("/", vol.mount_path), "..") &&
+                    !contains(split("/", vol.mount_path), ".")
+                  )
+                )
+                ) : (
+                vol.mount_path == null || vol.mount_path == ""
+              )
+            )
           )
         ],
         flatten([
@@ -1617,16 +1716,25 @@ variable "agent_nodepools" {
             for vol in coalesce(node.attached_volumes, []) : (
               vol.size >= 10 &&
               vol.size <= 10240 &&
-              contains(["ext4", "xfs"], vol.filesystem) &&
-              can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
-              !contains(split("/", vol.mount_path), "..") &&
-              !contains(split("/", vol.mount_path), ".")
+              (
+                vol.format ? (
+                  contains(["ext4", "xfs"], vol.filesystem) && (
+                    vol.mount_path == null ? false : (
+                      can(regex("^/var/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$", vol.mount_path)) &&
+                      !contains(split("/", vol.mount_path), "..") &&
+                      !contains(split("/", vol.mount_path), ".")
+                    )
+                  )
+                  ) : (
+                  vol.mount_path == null || vol.mount_path == ""
+                )
+              )
             )
           ]
         ])
       )
     ]))
-    error_message = "Each attached_volumes entry in agent_nodepools must have size between 10 and 10240 GB, filesystem in [ext4,xfs], and a mount_path under /var without '.' or '..'."
+    error_message = "Each attached_volumes entry in agent_nodepools must have size between 10 and 10240 GB; formatted volumes (format = true) require filesystem in [ext4,xfs] and a mount_path under /var without '.' or '..', while raw block volumes (format = false) must omit mount_path."
   }
 
 }
@@ -1790,8 +1898,10 @@ variable "autoscaler_nodepools" {
       value  = string
       effect = string
     })), [])
-    swap_size = optional(string, "")
-    zram_size = optional(string, "")
+    swap_size         = optional(string, "")
+    zram_size         = optional(string, "")
+    extra_write_files = optional(list(any), [])
+    extra_runcmd      = optional(list(any), [])
   }))
   default = []
 
@@ -2299,7 +2409,7 @@ variable "k3s_channel" {
 variable "k3s_version" {
   type        = string
   default     = ""
-  description = "Allows you to specify the k3s version (Example: v1.29.6+k3s2). Supersedes k3s_channel. See https://github.com/k3s-io/k3s/releases for available versions."
+  description = "Allows you to specify the k3s version (Example: v1.29.6+k3s2). Supersedes k3s_channel for both initial bootstrap and System Upgrade Controller plans. See https://github.com/k3s-io/k3s/releases for available versions."
 
   validation {
     condition     = var.k3s_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+k3s[0-9]+$", var.k3s_version))
@@ -2307,10 +2417,22 @@ variable "k3s_version" {
   }
 }
 
+variable "k3s_bootstrap_version" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Optional exact k3s release tag (for example v1.36.7+k3s1) used only for initial node and autoscaler bootstrap while System Upgrade Controller continues following k3s_channel. Cannot be combined with k3s_version; when k3s_channel is a minor line like v1.36, must match that minor line."
+
+  validation {
+    condition     = var.k3s_bootstrap_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+k3s[0-9]+$", var.k3s_bootstrap_version))
+    error_message = "k3s_bootstrap_version must be empty or a single release tag like v1.36.7+k3s1."
+  }
+}
+
 variable "k3s_artifact_sha256" {
   type        = map(string)
   default     = {}
-  description = "Optional independently reviewed SHA-256 digests for an exact k3s_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
+  description = "Optional independently reviewed SHA-256 digests for an exact k3s_version or k3s_bootstrap_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
 
   validation {
     condition = alltrue([
@@ -2338,7 +2460,7 @@ variable "rke2_channel" {
 variable "rke2_version" {
   type        = string
   default     = "v1.32.5+rke2r1"
-  description = "Allows you to specify the rke2 version (Example: v1.32.5+rke2r1). Supersedes rke2_channel. See https://github.com/rancher/rke2/releases for available versions."
+  description = "Allows you to specify the rke2 version (Example: v1.32.5+rke2r1). Supersedes rke2_channel for both initial bootstrap and System Upgrade Controller plans. See https://github.com/rancher/rke2/releases for available versions."
 
   validation {
     condition     = var.rke2_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+rke2r[0-9]+$", var.rke2_version))
@@ -2346,10 +2468,22 @@ variable "rke2_version" {
   }
 }
 
+variable "rke2_bootstrap_version" {
+  type        = string
+  default     = ""
+  nullable    = false
+  description = "Optional exact RKE2 release tag (for example v1.36.7+rke2r1) used only for initial node and autoscaler bootstrap while System Upgrade Controller continues following rke2_channel. Requires rke2_version = \"\"; when rke2_channel is a minor line like v1.36, must match that minor line."
+
+  validation {
+    condition     = var.rke2_bootstrap_version == "" || can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.-]+)?\\+rke2r[0-9]+$", var.rke2_bootstrap_version))
+    error_message = "rke2_bootstrap_version must be empty or a single release tag like v1.36.7+rke2r1."
+  }
+}
+
 variable "rke2_artifact_sha256" {
   type        = map(string)
   default     = {}
-  description = "Optional independently reviewed SHA-256 digests for an exact rke2_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
+  description = "Optional independently reviewed SHA-256 digests for an exact rke2_version or rke2_bootstrap_version not included in this module's release manifest. Include each architecture you want independently pinned. Missing architectures preserve existing custom-version behavior by using the exact official release checksum publication. Built-in reviewed versions ignore this override."
 
   validation {
     condition = alltrue([

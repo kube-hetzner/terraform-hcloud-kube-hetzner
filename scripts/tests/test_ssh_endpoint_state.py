@@ -161,7 +161,7 @@ def scenarios():
             "enable_secrets_encryption": False, "enable_selinux": False, "kubernetes_api_port": 6443,
             "control_planes_custom_config": {}, "cni_plugin": "cilium",
             "enable_system_upgrade_controller": True, "k3s_channel": "stable", "rke2_channel": "stable",
-            "k3s_version": "", "rke2_version": "", "system_upgrade_enable_eviction": True,
+            "k3s_version": "", "k3s_bootstrap_version": "", "rke2_version": "", "rke2_bootstrap_version": "", "system_upgrade_enable_eviction": True,
             "system_upgrade_use_drain": True, "system_upgrade_schedule_window": None}
     cases = [
         ("no-lb", {}, "192.0.2.10", True),

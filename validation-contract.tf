@@ -442,7 +442,7 @@ resource "terraform_data" "validation_contract" {
           var.network_subnet_mode == "per_nodepool"
           ? length(var.control_plane_nodepools) + length(var.agent_nodepools)
           : 2
-        ) + (var.nat_router == null ? 0 : (try(var.nat_router.enable_redundancy, false) ? 2 : 1))
+        ) + (var.nat_router == null ? 0 : 1)
       )
       error_message = "Subnet amount is too small for the selected network_subnet_mode and NAT router settings."
     }
@@ -541,8 +541,8 @@ resource "terraform_data" "validation_contract" {
 
     # Moved from variable "nat_router_hcloud_token" validation near variables.tf:969.
     precondition {
-      condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || var.nat_router_hcloud_token != ""
-      error_message = "When nat_router.enable_redundancy is true, nat_router_hcloud_token must be provided."
+      condition     = !local.validation_nat_router_is_redundant || var.nat_router_hcloud_token != ""
+      error_message = "When nat_router redundancy is enabled (enable_redundancy = true or replicas > 1), nat_router_hcloud_token must be provided."
     }
 
     # Moved from variable "nat_router_subnet_index" validation near variables.tf:1004.
@@ -1041,18 +1041,48 @@ resource "terraform_data" "validation_contract" {
     precondition {
       condition = (
         var.k3s_version != "" ||
+        var.k3s_bootstrap_version != "" ||
         contains(["stable", "latest", "testing", "v1.33", "v1.36", "v1.37"], var.k3s_channel)
       )
-      error_message = "When k3s_version is empty, k3s_channel must be stable, latest, testing, v1.33, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use k3s_version for an exact release."
+      error_message = "When k3s_version is empty and k3s_bootstrap_version is empty, k3s_channel must be stable, latest, testing, v1.33, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use k3s_bootstrap_version to keep channel upgrades with a custom bootstrap tag, or k3s_version for an exact release."
+    }
+
+    precondition {
+      condition     = !(var.k3s_version != "" && var.k3s_bootstrap_version != "")
+      error_message = "k3s_bootstrap_version cannot be set together with k3s_version. Use k3s_version to pin both bootstrap and System Upgrade Controller, or leave k3s_version empty and combine k3s_channel with k3s_bootstrap_version."
+    }
+
+    precondition {
+      condition = (
+        var.k3s_bootstrap_version == "" ||
+        !can(regex("^v[0-9]+\\.[0-9]+$", var.k3s_channel)) ||
+        startswith(var.k3s_bootstrap_version, "${var.k3s_channel}.")
+      )
+      error_message = "When k3s_channel is an explicit minor channel (like v1.36), k3s_bootstrap_version must match that same minor version so nodes do not bootstrap on one minor line while System Upgrade Controller tracks another."
     }
 
     # Moved from variable "rke2_channel" validation near variables.tf:2888.
     precondition {
       condition = (
         var.rke2_version != "" ||
+        var.rke2_bootstrap_version != "" ||
         contains(["stable", "latest", "testing", "v1.36", "v1.37"], var.rke2_channel)
       )
-      error_message = "When rke2_version is empty, rke2_channel must be stable, latest, testing, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use rke2_version for an exact release."
+      error_message = "When rke2_version is empty and rke2_bootstrap_version is empty, rke2_channel must be stable, latest, testing, v1.36, or v1.37. Supported channels bootstrap from the module-reviewed release; use rke2_bootstrap_version (with rke2_version = \"\") to keep channel upgrades with a custom bootstrap tag, or rke2_version for an exact release."
+    }
+
+    precondition {
+      condition     = !(var.rke2_version != "" && var.rke2_bootstrap_version != "")
+      error_message = "rke2_bootstrap_version cannot be set together with rke2_version. Remember rke2_version defaults to \"v1.32.5+rke2r1\", so set rke2_version = \"\" when combining rke2_channel with rke2_bootstrap_version."
+    }
+
+    precondition {
+      condition = (
+        var.rke2_bootstrap_version == "" ||
+        !can(regex("^v[0-9]+\\.[0-9]+$", var.rke2_channel)) ||
+        startswith(var.rke2_bootstrap_version, "${var.rke2_channel}.")
+      )
+      error_message = "When rke2_channel is an explicit minor channel (like v1.36), rke2_bootstrap_version must match that same minor version so nodes do not bootstrap on one minor line while System Upgrade Controller tracks another."
     }
 
     precondition {
@@ -1064,7 +1094,7 @@ resource "terraform_data" "validation_contract" {
           try(length(local.rke2_reviewed_sha256[architecture]) == 64, false)
         ])
       )
-      error_message = "The reviewed RKE2 release selected for initial bootstrap does not publish artifacts for every active node architecture. Choose stable/latest, use only supported architectures, or set a custom exact rke2_version whose official release publishes the required assets. Dormant autoscaler pools with max_nodes = 0 do not require an artifact."
+      error_message = "The reviewed RKE2 release selected for initial bootstrap does not publish artifacts for every active node architecture. Choose stable/latest, use only supported architectures, or set a custom exact rke2_version or rke2_bootstrap_version whose official release publishes the required assets. Dormant autoscaler pools with max_nodes = 0 do not require an artifact."
     }
 
     # Moved from variable "system_upgrade_schedule_window" validation near variables.tf:2967.
@@ -1141,7 +1171,7 @@ resource "terraform_data" "validation_contract" {
 
     # Moved from variable "enable_placement_groups" validation near variables.tf:3108.
     precondition {
-      condition     = !var.enable_placement_groups || local.validation_module_created_placement_group_count <= 50
+      condition     = (!var.enable_placement_groups && !try(var.nat_router.enable_placement_group, false)) || local.validation_module_created_placement_group_count <= 50
       error_message = "Hetzner projects support at most 50 placement groups. Reduce static nodepool count, split across projects, use autoscaler nodepools for burst capacity, or set enable_placement_groups=false if you accept no placement-group spread for this cluster."
     }
 
@@ -1227,6 +1257,10 @@ resource "terraform_data" "validation_contract" {
         )
       )
       error_message = "embedded_registry_mirror with Tailscale multinetwork nodepools requires tailscale_node_transport.routing.advertise_node_private_routes = true so registry peer traffic can cross Hetzner Network islands."
+    }
+    precondition {
+      condition     = !contains(var.ssh_additional_ports, var.ssh_port)
+      error_message = "ssh_additional_ports must not include ssh_port (it is already allowed as the primary SSH port)."
     }
   }
 }

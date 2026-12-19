@@ -1,13 +1,31 @@
 locals {
   nat_gateway_ip = var.nat_router != null ? cidrhost(hcloud_network_subnet.nat_router[0].ip_range, 1) : ""
 
-  nat_router_ip = (
-    try(var.nat_router.enable_redundancy, false) ?
-    {
-      0 = cidrhost(hcloud_network_subnet.nat_router[0].ip_range, 2),
-      1 = cidrhost(hcloud_network_subnet.nat_router[0].ip_range, 3)
-    } :
-    {
+  nat_router_replica_count = var.nat_router == null ? 0 : (
+    try(var.nat_router.replicas, null) != null
+    ? var.nat_router.replicas
+    : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)
+  )
+
+  nat_router_is_redundant = local.nat_router_replica_count > 1
+
+  nat_router_locations = var.nat_router == null ? [] : (
+    length(try(var.nat_router.locations, [])) > 0
+    ? var.nat_router.locations
+    : [
+      for index in range(local.nat_router_replica_count) : (
+        index == 1 && try(var.nat_router.standby_location, "") != ""
+        ? var.nat_router.standby_location
+        : var.nat_router.location
+      )
+    ]
+  )
+
+  nat_router_ip = var.nat_router == null ? {} : (
+    local.nat_router_is_redundant ? {
+      for index in range(local.nat_router_replica_count) :
+      index => cidrhost(hcloud_network_subnet.nat_router[0].ip_range, index + 2)
+      } : {
       0 = local.nat_gateway_ip
     }
   )
@@ -15,7 +33,7 @@ locals {
   nat_router_name_basename = "nat-router"
   nat_router_name          = "${var.use_cluster_name_in_node_name ? "${var.cluster_name}-" : ""}${local.nat_router_name_basename}"
   nat_router_connection_host = {
-    for index in range(var.nat_router != null ? (try(var.nat_router.enable_redundancy, false) ? 2 : 1) : 0) :
+    for index in range(local.nat_router_replica_count) :
     index => var.use_private_nat_router_bastion ? local.nat_router_ip[index] : hcloud_server.nat_router[index].ipv4_address
   }
 
@@ -39,7 +57,7 @@ as_root mkdir -p /etc/fail2ban/jail.d
 as_root tee /etc/fail2ban/jail.d/sshd.local >/dev/null <<'EOF'
 [sshd]
 enabled = true
-port = ${var.ssh_port}
+port = ${join(",", concat([var.ssh_port], var.ssh_additional_ports))}
 backend = systemd
 journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd
 maxretry = 5
@@ -71,7 +89,7 @@ EOT
 }
 
 resource "random_string" "nat_router" {
-  count = try(var.nat_router.enable_redundancy, false) ? 2 : 0
+  count = local.nat_router_is_redundant ? local.nat_router_replica_count : 0
 
   length  = 3
   lower   = true
@@ -86,13 +104,20 @@ resource "random_string" "nat_router" {
 }
 
 resource "random_password" "nat_router_vip_auth_pass" {
-  count   = try(var.nat_router.enable_redundancy, false) ? 1 : 0
+  count   = local.nat_router_is_redundant ? 1 : 0
   length  = 8
   special = false
 }
 
+resource "hcloud_placement_group" "nat_router" {
+  count  = var.nat_router != null && try(var.nat_router.enable_placement_group, false) ? 1 : 0
+  name   = "${var.cluster_name}-nat-router"
+  labels = local.labels
+  type   = "spread"
+}
+
 data "cloudinit_config" "nat_router_config" {
-  count = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = local.nat_router_replica_count
 
   gzip          = true
   base64_encode = true
@@ -104,22 +129,23 @@ data "cloudinit_config" "nat_router_config" {
     content = templatefile(
       "${path.module}/templates/nat-router-cloudinit.yaml.tpl",
       {
-        hostname                   = var.nat_router.enable_redundancy ? "nat-router-${count.index}" : "nat-router"
+        hostname                   = local.nat_router_is_redundant ? "nat-router-${count.index}" : "nat-router"
         dns_servers                = var.dns_servers
         has_dns_servers            = local.has_dns_servers
         sshAuthorizedKeysYaml      = yamlencode(local.ssh_authorized_keys)
         enable_sudo                = var.nat_router.enable_sudo
-        enable_redundancy          = var.nat_router.enable_redundancy
-        priority                   = count.index == 0 ? 150 : 100
+        enable_redundancy          = local.nat_router_is_redundant
+        priority                   = 150 - (count.index * 50)
         my_private_ip              = local.nat_router_ip[count.index]
-        peer_private_ip            = var.nat_router.enable_redundancy ? local.nat_router_ip[(count.index == 0 ? 1 : 0)] : null
+        peer_private_ips           = local.nat_router_is_redundant ? [for peer_index in range(local.nat_router_replica_count) : local.nat_router_ip[peer_index] if peer_index != count.index] : []
         hcloud_token               = var.nat_router_hcloud_token
         cluster_name               = var.cluster_name
         network_id                 = data.hcloud_network.k3s.id
         vip                        = local.nat_gateway_ip
-        vip_auth_pass              = var.nat_router.enable_redundancy ? random_password.nat_router_vip_auth_pass[0].result : ""
+        vip_auth_pass              = local.nat_router_is_redundant ? random_password.nat_router_vip_auth_pass[0].result : ""
         private_network_ipv4_range = data.hcloud_network.k3s.ip_range
         ssh_port                   = var.ssh_port
+        ssh_additional_ports       = var.ssh_additional_ports
         ssh_max_auth_tries         = var.ssh_max_auth_tries
         enable_cp_lb_port_forward  = var.enable_control_plane_load_balancer && !var.control_plane_load_balancer_enable_public_network
         cp_lb_private_ip           = try(hcloud_load_balancer_network.control_plane[0].ip, "")
@@ -130,7 +156,7 @@ data "cloudinit_config" "nat_router_config" {
 }
 
 resource "terraform_data" "nat_router_connection_contract" {
-  count = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = local.nat_router_replica_count
 
   input = {
     ssh_port                = var.ssh_port
@@ -149,10 +175,10 @@ resource "hcloud_network_route" "nat_route_public_internet" {
 resource "hcloud_primary_ip" "nat_router_primary_ipv4" {
   # explicitly declare the ipv4 address, such that the address
   # is stable against possible replacements of the nat router
-  count       = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count       = local.nat_router_replica_count
   type        = "ipv4"
-  name        = var.nat_router.enable_redundancy ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}-ipv4" : "${var.cluster_name}-nat-router-ipv4"
-  location    = var.nat_router.enable_redundancy && count.index == 1 ? var.nat_router.standby_location : var.nat_router.location
+  name        = local.nat_router_is_redundant ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}-ipv4" : "${var.cluster_name}-nat-router-ipv4"
+  location    = local.nat_router_locations[count.index]
   auto_delete = false
 
   # Prevent recreation when user changes location after initial creation
@@ -164,10 +190,10 @@ resource "hcloud_primary_ip" "nat_router_primary_ipv4" {
 resource "hcloud_primary_ip" "nat_router_primary_ipv6" {
   # explicitly declare the ipv6 address, such that the address
   # is stable against possible replacements of the nat router
-  count       = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count       = local.nat_router_replica_count
   type        = "ipv6"
-  name        = var.nat_router.enable_redundancy ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}-ipv6" : "${var.cluster_name}-nat-router-ipv6"
-  location    = var.nat_router.enable_redundancy && count.index == 1 ? var.nat_router.standby_location : var.nat_router.location
+  name        = local.nat_router_is_redundant ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}-ipv6" : "${var.cluster_name}-nat-router-ipv6"
+  location    = local.nat_router_locations[count.index]
   auto_delete = false
 
   # Prevent recreation when user changes location after initial creation
@@ -177,15 +203,16 @@ resource "hcloud_primary_ip" "nat_router_primary_ipv6" {
 }
 
 resource "hcloud_server" "nat_router" {
-  count        = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
-  name         = var.nat_router.enable_redundancy ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}" : "${var.cluster_name}-nat-router"
-  image        = "debian-12"
-  server_type  = var.nat_router.server_type
-  location     = var.nat_router.enable_redundancy && count.index == 1 ? var.nat_router.standby_location : var.nat_router.location
-  ssh_keys     = length(var.ssh_hcloud_key_label) > 0 ? concat([local.hcloud_ssh_key_id], data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.id) : [local.hcloud_ssh_key_id]
-  firewall_ids = [hcloud_firewall.k3s.id]
-  user_data    = data.cloudinit_config.nat_router_config[count.index].rendered
-  keep_disk    = false
+  count              = local.nat_router_replica_count
+  name               = local.nat_router_is_redundant ? "${local.nat_router_name}-${random_string.nat_router[count.index].id}" : "${var.cluster_name}-nat-router"
+  image              = "debian-12"
+  server_type        = var.nat_router.server_type
+  location           = local.nat_router_locations[count.index]
+  placement_group_id = try(var.nat_router.enable_placement_group, false) ? hcloud_placement_group.nat_router[0].id : null
+  ssh_keys           = length(var.ssh_hcloud_key_label) > 0 ? concat([local.hcloud_ssh_key_id], data.hcloud_ssh_keys.keys_by_selector[0].ssh_keys.*.id) : [local.hcloud_ssh_key_id]
+  firewall_ids       = [hcloud_firewall.k3s.id]
+  user_data          = data.cloudinit_config.nat_router_config[count.index].rendered
+  keep_disk          = false
   public_net {
     ipv4_enabled = true
     ipv4         = hcloud_primary_ip.nat_router_primary_ipv4[count.index].id
@@ -210,7 +237,8 @@ resource "hcloud_server" "nat_router" {
     # Cloud-init is creation-only; upgrade fixes for existing routers must run through terraform_data provisioners.
     ignore_changes = [image, network, ssh_keys, user_data]
     replace_triggered_by = [
-      terraform_data.nat_router_connection_contract[count.index],
+      terraform_data.nat_router_connection_contract[count.index].input.enable_sudo,
+      terraform_data.nat_router_connection_contract[count.index].input.ssh_authorized_keys_sha,
     ]
 
     precondition {
@@ -222,7 +250,7 @@ resource "hcloud_server" "nat_router" {
 }
 
 resource "hcloud_rdns" "nat_router_primary_ipv4" {
-  count = (var.nat_router != null && var.base_domain != "") ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = (var.nat_router != null && var.base_domain != "") ? local.nat_router_replica_count : 0
 
   primary_ip_id = hcloud_primary_ip.nat_router_primary_ipv4[count.index].id
   ip_address    = hcloud_primary_ip.nat_router_primary_ipv4[count.index].ip_address
@@ -230,7 +258,7 @@ resource "hcloud_rdns" "nat_router_primary_ipv4" {
 }
 
 resource "hcloud_rdns" "nat_router_primary_ipv6" {
-  count = (var.nat_router != null && var.base_domain != "") ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = (var.nat_router != null && var.base_domain != "") ? local.nat_router_replica_count : 0
 
   primary_ip_id = hcloud_primary_ip.nat_router_primary_ipv6[count.index].id
   ip_address    = hcloud_primary_ip.nat_router_primary_ipv6[count.index].ip_address
@@ -238,7 +266,7 @@ resource "hcloud_rdns" "nat_router_primary_ipv6" {
 }
 
 resource "terraform_data" "nat_router_await_cloud_init" {
-  count = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = local.nat_router_replica_count
 
   depends_on = [
     hcloud_network_route.nat_route_public_internet,
@@ -325,7 +353,7 @@ moved {
 }
 
 resource "terraform_data" "nat_router_config" {
-  count = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = local.nat_router_replica_count
 
   depends_on = [
     terraform_data.nat_router_await_cloud_init,
@@ -359,6 +387,8 @@ resource "terraform_data" "nat_router_config" {
         "",
         format("printf '%%s' '%s' | base64 -d | as_root", base64encode(templatefile("${path.module}/templates/nat-router-reconcile.sh.tpl", {
           ssh_port                   = var.ssh_port
+          ssh_additional_ports       = var.ssh_additional_ports
+          enable_ssh_port_reconcile  = var.enable_ssh_port_reconcile
           ssh_max_auth_tries         = var.ssh_max_auth_tries
           enable_sudo                = var.nat_router.enable_sudo
           has_dns_servers            = local.has_dns_servers
@@ -367,10 +397,10 @@ resource "terraform_data" "nat_router_config" {
           cp_lb_private_ip           = try(hcloud_load_balancer_network.control_plane[0].ip, "")
           kubernetes_api_port        = var.kubernetes_api_port
           enable_cp_lb_port_forward  = var.enable_control_plane_load_balancer && !var.control_plane_load_balancer_enable_public_network
-          enable_redundancy          = var.nat_router.enable_redundancy
+          enable_redundancy          = local.nat_router_is_redundant
           my_private_ip              = local.nat_router_ip[count.index]
-          peer_private_ip            = try(local.nat_router_ip[count.index == 0 ? 1 : 0], "")
-          priority                   = count.index == 0 ? 150 : 100
+          peer_private_ips           = local.nat_router_is_redundant ? [for peer_index in range(local.nat_router_replica_count) : local.nat_router_ip[peer_index] if peer_index != count.index] : []
+          priority                   = 150 - (count.index * 50)
           nat_gateway_ip             = local.nat_gateway_ip
           vip_auth_pass              = try(random_password.nat_router_vip_auth_pass[0].result, "")
           network_id                 = data.hcloud_network.k3s.id
@@ -383,7 +413,7 @@ resource "terraform_data" "nat_router_config" {
 }
 
 resource "terraform_data" "nat_router_fail2ban" {
-  count = var.nat_router != null ? (var.nat_router.enable_redundancy ? 2 : 1) : 0
+  count = local.nat_router_replica_count
 
   depends_on = [
     terraform_data.nat_router_config,
@@ -410,7 +440,7 @@ resource "terraform_data" "nat_router_fail2ban" {
 }
 
 resource "terraform_data" "nat_router_extra_runcmd" {
-  count = var.nat_router != null && length(try(var.nat_router.extra_runcmd, [])) > 0 ? (try(var.nat_router.enable_redundancy, false) ? 2 : 1) : 0
+  count = var.nat_router != null && length(try(var.nat_router.extra_runcmd, [])) > 0 ? local.nat_router_replica_count : 0
 
   depends_on = [
     terraform_data.nat_router_fail2ban,

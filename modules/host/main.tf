@@ -230,6 +230,128 @@ resource "terraform_data" "ssh_authorized_keys" {
   depends_on = [terraform_data.initial_readiness]
 }
 
+resource "terraform_data" "ssh_port_reconcile" {
+  count = var.enable_ssh_port_reconcile || length(var.ssh_additional_ports) > 0 ? 1 : 0
+
+  triggers_replace = {
+    server_id          = hcloud_server.server.id
+    ssh_port           = tostring(var.ssh_port)
+    ssh_ports          = join(",", concat([var.ssh_port], var.ssh_additional_ports))
+    ssh_max_auth_tries = tostring(var.ssh_max_auth_tries)
+  }
+
+  connection {
+    user           = "root"
+    private_key    = var.ssh_private_key
+    agent_identity = local.ssh_agent_identity
+    host           = local.provisioner_connection_host
+    port           = var.ssh_port
+
+    bastion_host        = var.ssh_bastion.bastion_host
+    bastion_port        = var.ssh_bastion.bastion_port
+    bastion_user        = var.ssh_bastion.bastion_user
+    bastion_private_key = var.ssh_bastion.bastion_private_key
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      <<-EOT
+      set -eu
+
+      TARGET_PORTS="${join(" ", concat([var.ssh_port], var.ssh_additional_ports))}"
+      CONF_FILE="/etc/ssh/sshd_config.d/kube-hetzner.conf"
+      BACKUP_FILE=""
+      HAD_CONF=false
+
+      restore_conf() {
+        if [ "$HAD_CONF" = "true" ] && [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
+          mv -f "$BACKUP_FILE" "$CONF_FILE"
+        elif [ "$HAD_CONF" = "false" ]; then
+          rm -f "$CONF_FILE"
+        fi
+      }
+
+      rollback() {
+        restore_conf
+        systemctl restart sshd || systemctl restart ssh || true
+      }
+
+      if command -v semanage >/dev/null 2>&1; then
+        for p in $TARGET_PORTS; do
+          if [ "$p" != "22" ]; then
+            semanage port -a -t ssh_port_t -p tcp "$p" 2>/dev/null || \
+              semanage port -m -t ssh_port_t -p tcp "$p" 2>/dev/null || true
+          fi
+        done
+      fi
+
+      if [ -f /etc/ssh/sshd_config ] && ! grep -q "^Include /etc/ssh/sshd_config.d/\\*.conf" /etc/ssh/sshd_config 2>/dev/null; then
+        echo "Include /etc/ssh/sshd_config.d/*.conf" >> /etc/ssh/sshd_config
+      fi
+
+      mkdir -p /etc/ssh/sshd_config.d
+      if [ -f "$CONF_FILE" ]; then
+        HAD_CONF=true
+        BACKUP_FILE="$(mktemp /tmp/kube-hetzner-sshd.conf.XXXXXX)"
+        cp -p "$CONF_FILE" "$BACKUP_FILE"
+      fi
+
+      cat > "$CONF_FILE" <<'EOF'
+      Port ${var.ssh_port}
+      %{for extra_port in var.ssh_additional_ports~}
+      Port ${extra_port}
+      %{endfor~}
+      UsePAM yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      X11Forwarding no
+      MaxAuthTries ${var.ssh_max_auth_tries}
+      AllowTcpForwarding no
+      AllowAgentForwarding no
+      AuthorizedKeysFile .ssh/authorized_keys
+      EOF
+      chmod 0644 "$CONF_FILE"
+
+      if ! sshd -t; then
+        echo "ERROR: sshd -t failed after updating $CONF_FILE; restoring previous config" >&2
+        restore_conf
+        exit 1
+      fi
+
+      if ! (systemctl restart sshd || systemctl restart ssh); then
+        echo "ERROR: failed to restart sshd after updating $CONF_FILE; rolling back" >&2
+        rollback
+        exit 1
+      fi
+
+      if command -v ss >/dev/null 2>&1; then
+        for p in $TARGET_PORTS; do
+          listening=false
+          for _ in 1 2 3 4 5; do
+            if ss -tlnHp | awk -v port="$p" '{ n = split($4, parts, ":"); if (parts[n] == port && $0 ~ /users:\(\("(sshd|systemd)"/) found=1 } END { exit !found }'; then
+              listening=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$listening" != "true" ]; then
+            echo "ERROR: sshd is not listening on port $p after restart; rolling back" >&2
+            rollback
+            exit 1
+          fi
+        done
+      fi
+
+      if [ -n "$BACKUP_FILE" ]; then
+        rm -f "$BACKUP_FILE"
+      fi
+      EOT
+    ]
+  }
+
+  depends_on = [terraform_data.initial_readiness]
+}
+
 resource "terraform_data" "registries" {
   triggers_replace = {
     registries = var.registries_config

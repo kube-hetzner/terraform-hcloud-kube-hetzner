@@ -1125,19 +1125,23 @@ EOT
     testing = "v1.18.2-rc3+k3s1"
     "v1.33" = "v1.33.13+k3s2"
     "v1.36" = "v1.36.3+k3s1"
-    "v1.37" = "v1.37.3+k3s1"
+    "v1.37" = "v1.37.4+k3s1"
   }
   rke2_channel_release_manifest = {
     stable  = "v1.35.7+rke2r1"
     latest  = "v1.36.3+rke2r1"
     testing = "v1.18.9-beta22+rke2"
     "v1.36" = "v1.36.3+rke2r1"
-    "v1.37" = "v1.37.3+rke2r1"
+    "v1.37" = "v1.37.4+rke2r1"
   }
 
   # Digests were captured from the official GitHub release assets/checksum
   # files and are independent of the immutable installer script pins.
   k3s_release_sha256_manifest = {
+    "v1.37.4+k3s1" = tomap({
+      amd64 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
+      arm64 = "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0"
+    })
     "v1.37.3+k3s1" = tomap({
       amd64 = "08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c"
       arm64 = "7bbdc4f00188922273a26ab6309a9faa5ae197bd9665a2c30f9449a51693af84"
@@ -1164,6 +1168,10 @@ EOT
     })
   }
   rke2_release_sha256_manifest = {
+    "v1.37.4+rke2r1" = tomap({
+      amd64 = "8af15059d5073d958b6f235357a4e80833aa564b795c98a0912c515b22349d70"
+      arm64 = "d8717cbe0b37c24c28de113558dd82613a632e766bab5637ed32e0884e41fd8d"
+    })
     "v1.37.3+rke2r1" = tomap({
       amd64 = "500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51"
       arm64 = "35d46007bdcffe84a8ecfacce02cf15a133e91a594951168065c248fbe7ed460"
@@ -1193,8 +1201,8 @@ EOT
     })
   }
 
-  k3s_initial_version   = var.k3s_version != "" ? var.k3s_version : lookup(local.k3s_channel_release_manifest, var.k3s_channel, "")
-  rke2_initial_version  = var.rke2_version != "" ? var.rke2_version : lookup(local.rke2_channel_release_manifest, var.rke2_channel, "")
+  k3s_initial_version   = var.k3s_version != "" ? var.k3s_version : (var.k3s_bootstrap_version != "" ? var.k3s_bootstrap_version : lookup(local.k3s_channel_release_manifest, var.k3s_channel, ""))
+  rke2_initial_version  = var.rke2_version != "" ? var.rke2_version : (var.rke2_bootstrap_version != "" ? var.rke2_bootstrap_version : lookup(local.rke2_channel_release_manifest, var.rke2_channel, ""))
   k3s_reviewed_sha256   = lookup(local.k3s_release_sha256_manifest, local.k3s_initial_version, tomap({}))
   rke2_reviewed_sha256  = lookup(local.rke2_release_sha256_manifest, local.rke2_initial_version, tomap({}))
   k3s_effective_sha256  = length(local.k3s_reviewed_sha256) > 0 ? local.k3s_reviewed_sha256 : var.k3s_artifact_sha256
@@ -2733,16 +2741,27 @@ EOT
   default_agent_taints         = concat([], var.cni_plugin == "cilium" ? ["node.cilium.io/agent-not-ready:NoExecute"] : [])
 
   base_firewall_rules = concat(
-    var.firewall_ssh_source == null ? [] : [
-      # Allow all traffic to the ssh port
-      {
-        description = "Allow Incoming SSH Traffic"
-        direction   = "in"
-        protocol    = "tcp"
-        port        = var.ssh_port
-        source_ips  = var.firewall_ssh_source
-      },
-    ],
+    var.firewall_ssh_source == null ? [] : concat(
+      [
+        # Allow all traffic to the ssh port
+        {
+          description = "Allow Incoming SSH Traffic"
+          direction   = "in"
+          protocol    = "tcp"
+          port        = var.ssh_port
+          source_ips  = var.firewall_ssh_source
+        },
+      ],
+      [
+        for extra_port in var.ssh_additional_ports : {
+          description = "Allow Incoming SSH Traffic (additional port ${extra_port})"
+          direction   = "in"
+          protocol    = "tcp"
+          port        = tostring(extra_port)
+          source_ips  = var.firewall_ssh_source
+        }
+      ]
+    ),
     var.firewall_kube_api_source == null ? [] : [
       {
         description = "Allow Incoming Requests to Kube API Server"
@@ -4070,6 +4089,9 @@ cloudinit_write_files_common = <<EOT
 # Disable ssh password authentication
 - content: |
     Port ${var.ssh_port}
+%{for extra_port in var.ssh_additional_ports~}
+    Port ${extra_port}
+%{endfor~}
     UsePAM yes
     PasswordAuthentication no
     KbdInteractiveAuthentication no
@@ -4142,6 +4164,14 @@ cloudinit_runcmd_common = <<EOT
   semanage port -m -t ssh_port_t -p tcp ${var.ssh_port} 2>/dev/null || \
   echo "Port ${var.ssh_port} already configured for SSH"
 %{endif}
+%{for extra_port in var.ssh_additional_ports~}
+%{if extra_port != 22~}
+- |
+  semanage port -a -t ssh_port_t -p tcp ${extra_port} 2>/dev/null || \
+  semanage port -m -t ssh_port_t -p tcp ${extra_port} 2>/dev/null || \
+  echo "Port ${extra_port} already configured for SSH"
+%{endif~}
+%{endfor~}
 
 # Create and apply the necessary SELinux module for kube-hetzner
 - [checkmodule, '-M', '-m', '-o', '/root/kube_hetzner_selinux.mod', '/root/kube_hetzner_selinux.te']

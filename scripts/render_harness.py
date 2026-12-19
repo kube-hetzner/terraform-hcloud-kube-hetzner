@@ -1221,8 +1221,10 @@ def base_render_vars() -> dict[str, Any]:
         "nat_router": {"extra_runcmd": ["echo render-harness"]},
         "rancher_bootstrap_password": "",
         "rancher_hostname": "",
+        "ssh_additional_ports": [],
         "ssh_authorized_keys_exclusive": False,
         "ssh_port": 22,
+        "enable_ssh_port_reconcile": False,
         "traefik_additional_options": ["--log.level=INFO"],
         "traefik_additional_ports": [],
         "traefik_additional_trusted_ips": ["192.0.2.0/24"],
@@ -1300,6 +1302,7 @@ def base_render_vars() -> dict[str, Any]:
         "dns_servers": ["1.1.1.1", "2606:4700:4700::1111"],
         "enable_cp_lb_port_forward": True,
         "enable_redundancy": True,
+        "enable_ssh_port_reconcile": False,
         "enable_sudo": True,
         "has_dns_servers": True,
         "hcloud_token": "render-token",
@@ -1319,6 +1322,7 @@ def base_render_vars() -> dict[str, Any]:
         "metadata_route_repair_script": extract_heredoc("metadata_route_repair_script"),
         "os": "leapmicro",
         "peer_private_ip": "10.0.0.3",
+        "peer_private_ips": ["10.0.0.3"],
         "private_ipv4_default_route": False,
         "private_network_ipv4_range": "10.0.0.0/16",
         "priority": 150,
@@ -1326,6 +1330,7 @@ def base_render_vars() -> dict[str, Any]:
         "public_ipv6_default_route": True,
         "sshAuthorizedKeysYaml": f'- "{RENDER_SSH_AUTHORIZED_KEY}"\n',
         "sshAuthorizedKeysContent": f"{RENDER_SSH_AUTHORIZED_KEY}\n",
+        "ssh_additional_ports": [],
         "ssh_max_auth_tries": 3,
         "ssh_port": 22,
         "swap_size": "",
@@ -3141,6 +3146,195 @@ def run_kustomization_path_checks(scratch: TerraformScratch) -> None:
     )
 
 
+def assert_ssh_port_migration_contract(scratch: "TerraformScratch") -> None:
+    """Verify zero-lockout staged SSH port migration wiring and template parity."""
+
+    label = "SSH port migration contract"
+    variables_source = normalize_hcl(VARIABLES_TF.read_text(encoding="utf-8"))
+    validation_source = normalize_hcl(VALIDATION_CONTRACT_TF.read_text(encoding="utf-8"))
+    host_source = (REPO_ROOT / "modules/host/main.tf").read_text(encoding="utf-8")
+    nat_source = normalize_hcl((REPO_ROOT / "nat-router.tf").read_text(encoding="utf-8"))
+
+    for fragment in (
+        'variable"ssh_additional_ports"',
+        'variable"enable_ssh_port_reconcile"',
+    ):
+        if fragment not in variables_source:
+            fail(label, f"missing variable declaration {fragment!r}")
+    if "!contains(var.ssh_additional_ports,var.ssh_port)" not in validation_source:
+        fail(label, "missing cross-variable check preventing duplicate ssh_port in ssh_additional_ports")
+    if 'resource "terraform_data" "ssh_port_reconcile"' not in host_source:
+        fail(label, "missing modules/host ssh_port_reconcile resource")
+    for fragment in ("sshd -t", "rollback()", "restore_conf()", "ss -tlnHp", 'users:\\(\\(\"(sshd|systemd)\"'):
+        if fragment not in host_source:
+            fail(label, f"host ssh_port_reconcile missing safeguard {fragment!r}")
+    if "nat_router_connection_contract[count.index].input.enable_sudo" not in nat_source:
+        fail(label, "NAT router replace_triggered_by must not replace servers on ssh_port migration")
+
+    # Stateful provider-free plan check: verify replace_triggered_by attribute traversal
+    # keeps NAT servers untouched on ssh_port changes and still replaces on enable_sudo
+    # or ssh_authorized_keys_sha changes.
+    with tempfile.TemporaryDirectory() as directory:
+        state_dir = Path(directory)
+        (state_dir / "main.tf").write_text(
+            """
+variable "ssh_port" { default = 22 }
+variable "enable_sudo" { default = false }
+variable "keys_sha" { default = "abc" }
+
+resource "terraform_data" "nat_router_connection_contract" {
+  count = 1
+  input = {
+    ssh_port                = var.ssh_port
+    enable_sudo             = var.enable_sudo
+    ssh_authorized_keys_sha = var.keys_sha
+  }
+}
+
+resource "terraform_data" "nat_router" {
+  count = 1
+  input = "router-v1"
+  lifecycle {
+    replace_triggered_by = [
+      terraform_data.nat_router_connection_contract[count.index].input.enable_sudo,
+      terraform_data.nat_router_connection_contract[count.index].input.ssh_authorized_keys_sha,
+    ]
+  }
+}
+""",
+            encoding="utf-8",
+        )
+        tf_env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "TMPDIR"}}
+        tf_env.update(TF_CLI_CONFIG_FILE="/dev/null", TF_IN_AUTOMATION="1")
+        for cmd in (["terraform", "init", "-input=false", "-no-color"], ["terraform", "apply", "-auto-approve", "-input=false", "-no-color"]):
+            res = subprocess.run(cmd, cwd=state_dir, env=tf_env, text=True, capture_output=True)
+            if res.returncode != 0:
+                fail(label, f"stateful replace_triggered_by setup failed: {res.stdout}{res.stderr}")
+
+        def plan_actions(*extra_args: str) -> dict[str, list[str]]:
+            plan_file = state_dir / "plan.out"
+            res = subprocess.run(
+                ["terraform", "plan", "-input=false", "-no-color", f"-out={plan_file}", *extra_args],
+                cwd=state_dir, env=tf_env, text=True, capture_output=True,
+            )
+            if res.returncode != 0:
+                fail(label, f"stateful plan failed ({extra_args}): {res.stdout}{res.stderr}")
+            shown = subprocess.run(
+                ["terraform", "show", "-json", str(plan_file)],
+                cwd=state_dir, env=tf_env, text=True, capture_output=True, check=True,
+            )
+            data = json.loads(shown.stdout)
+            return {rc["address"]: rc["change"]["actions"] for rc in data.get("resource_changes", [])}
+
+        ssh_port_actions = plan_actions("-var=ssh_port=2222")
+        if ssh_port_actions.get("terraform_data.nat_router[0]") != ["no-op"]:
+            fail(label, f"ssh_port change unexpectedly altered nat_router: {ssh_port_actions!r}")
+        for var_change in ("-var=enable_sudo=true", "-var=keys_sha=def"):
+            actions = plan_actions(var_change)
+            if sorted(actions.get("terraform_data.nat_router[0]", [])) != ["create", "delete"]:
+                fail(label, f"{var_change} failed to trigger nat_router replacement: {actions!r}")
+
+    # Verify multi-port rendering across common cloud-init and NAT reconcile templates.
+    multi_vars = base_render_vars()
+    multi_vars["ssh_port"] = 22
+    multi_vars["ssh_additional_ports"] = [2222]
+    multi_vars["enable_ssh_port_reconcile"] = True
+    multi_vars["var"]["ssh_port"] = 22
+    multi_vars["var"]["ssh_additional_ports"] = [2222]
+    multi_vars["var"]["enable_ssh_port_reconcile"] = True
+    multi_vars["var"]["ssh_max_auth_tries"] = 3
+    with tempfile.TemporaryDirectory() as directory:
+        multi_scratch = TerraformScratch(Path(directory), multi_vars)
+        runcmd = multi_scratch.render_string(
+            multi_scratch.write_template("ssh-runcmd", extract_heredoc("cloudinit_runcmd_common"))
+        )
+        if "semanage port -a -t ssh_port_t -p tcp 2222" not in runcmd:
+            fail(label, "cloudinit_runcmd_common did not label ssh_additional_ports with semanage")
+        nat_doc = multi_scratch.render_yaml(REPO_ROOT / "templates/nat-router-cloudinit.yaml.tpl")
+        nat_files = {entry["path"]: entry["content"] for entry in nat_doc["write_files"]}
+        sshd_conf = nat_files["/etc/ssh/sshd_config.d/kube-hetzner.conf"]
+        if "Port 22\n" not in sshd_conf or "Port 2222\n" not in sshd_conf:
+            fail(label, f"NAT cloud-init sshd drop-in missing dual ports: {sshd_conf!r}")
+        if "port = 22,2222\n" not in nat_files["/etc/fail2ban/jail.d/sshd.local"]:
+            fail(label, "NAT fail2ban jail missing additional SSH port")
+        nat_reconcile = multi_scratch.render_string(REPO_ROOT / "templates/nat-router-reconcile.sh.tpl")
+        bash_syntax_check(f"{label} (nat reconcile)", nat_reconcile)
+        for fragment in ("Port 22\n", "Port 2222\n", "sshd -t", "ss -tlnHp", 'users:\\(\\(\"(sshd|systemd)\"', "kh_restore_sshd_conf"):
+            if fragment not in nat_reconcile:
+                fail(label, f"NAT reconcile missing {fragment!r}")
+        if nat_reconcile.index("KH_SSHD_CONF=") < nat_reconcile.index("systemctl restart keepalived"):
+            fail(label, "NAT reconcile must write kube-hetzner.conf right before sshd -t/restart validation")
+
+    print_pass(
+        label,
+        "staged multi-port listeners, SELinux labels, sshd -t rollback, and in-place NAT reconciliation verified",
+    )
+
+
+def assert_autoscaler_hooks_and_raw_volumes_contract() -> None:
+    """Verify autoscaler extra cloud-init hooks and raw attached_volumes support (#2310)."""
+
+    label = "autoscaler hooks and raw volumes"
+    # Verify empty extra hooks preserve exact whitespace/blank lines (zero diff for existing clusters).
+    empty_rendered, _ = render_cloudinit_with_vars(
+        base_render_vars(),
+        REPO_ROOT / "templates/autoscaler-cloudinit.yaml.tpl",
+    )
+    if "module k8s_custom_policies 1.0;\n\n\n- path: /usr/local/bin/apply-k8s-selinux-policy.sh" not in empty_rendered:
+        fail(label, "empty autoscaler extra_write_files altered whitespace around cloudinit_write_files_common")
+    if "  ) || exit 1\n\n\n\n\n\n# Start the Kubernetes agent install script" not in empty_rendered:
+        fail(label, "empty autoscaler extra_runcmd altered whitespace before install-k8s-agent.sh")
+
+    autoscaler_vars = base_render_vars()
+    autoscaler_vars["cloudinit_write_files_extra"] = [
+        {
+            "path": "/etc/modules-load.d/spdk.conf",
+            "permissions": "0644",
+            "content": "nvme-tcp\n",
+        }
+    ]
+    autoscaler_vars["cloudinit_runcmd_extra"] = [
+        ["sysctl", "-w", "vm.nr_hugepages=1024"],
+    ]
+    rendered, document = render_cloudinit_with_vars(
+        autoscaler_vars,
+        REPO_ROOT / "templates/autoscaler-cloudinit.yaml.tpl",
+    )
+    write_paths = [entry["path"] for entry in document.get("write_files", [])]
+    if "/etc/modules-load.d/spdk.conf" not in write_paths:
+        fail(label, "autoscaler extra_write_files entry was not rendered into write_files")
+    runcmd = document.get("runcmd", [])
+    extra_index = next(
+        (idx for idx, entry in enumerate(runcmd) if "vm.nr_hugepages=1024" in str(entry)),
+        None,
+    )
+    agent_install_index = next(
+        (idx for idx, entry in enumerate(runcmd) if "/var/pre_install/install-k8s-agent.sh" in str(entry)),
+        None,
+    )
+    if extra_index is None or agent_install_index is None or extra_index >= agent_install_index:
+        fail(
+            label,
+            f"autoscaler extra_runcmd must run before install-k8s-agent.sh (extra={extra_index}, install={agent_install_index})",
+        )
+
+    # Verify raw volume wiring in both agents.tf and control_planes.tf
+    for path in (AGENTS_TF, REPO_ROOT / "control_planes.tf"):
+        normalized = normalize_hcl(path.read_text(encoding="utf-8"))
+        for fragment in (
+            "automount=each.value.format?each.value.automount:false",
+            "format=each.value.format?each.value.filesystem:null",
+            "ifv.format",
+        ):
+            if fragment not in normalized:
+                fail(label, f"{path.name} missing raw volume contract fragment {fragment!r}")
+
+    print_pass(
+        label,
+        "autoscaler extra_write_files/extra_runcmd run before agent install and raw attached_volumes skip formatting/mounting",
+    )
+
+
 def main() -> int:
     if shutil.which("terraform") is None:
         print("FAIL terraform: terraform binary not found", file=sys.stderr)
@@ -3201,6 +3395,8 @@ def main() -> int:
         assert_control_plane_delete_protection_contract()
         run_coredns_aaaa_filter_checks()
         run_kustomization_path_checks(scratch)
+        assert_ssh_port_migration_contract(scratch)
+        assert_autoscaler_hooks_and_raw_volumes_contract()
     except HarnessFailure as exc:
         print(str(exc), file=sys.stderr)
         return 1
