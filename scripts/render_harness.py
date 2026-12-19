@@ -1319,6 +1319,7 @@ def base_render_vars() -> dict[str, Any]:
         "metadata_route_repair_script": extract_heredoc("metadata_route_repair_script"),
         "os": "leapmicro",
         "peer_private_ip": "10.0.0.3",
+        "peer_private_ips": ["10.0.0.3"],
         "private_ipv4_default_route": False,
         "private_network_ipv4_range": "10.0.0.0/16",
         "priority": 150,

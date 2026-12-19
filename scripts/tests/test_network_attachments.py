@@ -188,6 +188,14 @@ def main():
              "agent_nodepools": [], "autoscaler_nodepools": [autoscaler_pool(94)],
              "enable_control_plane_load_balancer": True,
              "nat_router": {**nat, "enable_redundancy": True, "standby_location": "fsn1"}}, None, True)
+        plan("nat-three-replicas-exact-100", {"control_plane_nodepools": [static_pool(3)],
+             "agent_nodepools": [], "autoscaler_nodepools": [autoscaler_pool(92)],
+             "enable_control_plane_load_balancer": True,
+             "nat_router": {**nat, "replicas": 3, "locations": ["nbg1", "fsn1", "hel1"]}}, {"0": 100})
+        plan("nat-three-replicas-101-rejected", {"control_plane_nodepools": [static_pool(3)],
+             "agent_nodepools": [], "autoscaler_nodepools": [autoscaler_pool(93)],
+             "enable_control_plane_load_balancer": True,
+             "nat_router": {**nat, "replicas": 3, "locations": ["nbg1", "fsn1", "hel1"]}}, None, True)
         named_statics = {"control_plane_nodepools": [static_pool(None, nodes={"0": {}, "1": {}, "153": {}})],
                          "agent_nodepools": [static_pool(None, nodes={"0": {}, "1": {}, "153": {}})],
                          "autoscaler_nodepools": [autoscaler_pool(93)]}

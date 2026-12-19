@@ -442,7 +442,7 @@ resource "terraform_data" "validation_contract" {
           var.network_subnet_mode == "per_nodepool"
           ? length(var.control_plane_nodepools) + length(var.agent_nodepools)
           : 2
-        ) + (var.nat_router == null ? 0 : (try(var.nat_router.enable_redundancy, false) ? 2 : 1))
+        ) + (var.nat_router == null ? 0 : 1)
       )
       error_message = "Subnet amount is too small for the selected network_subnet_mode and NAT router settings."
     }
@@ -541,8 +541,8 @@ resource "terraform_data" "validation_contract" {
 
     # Moved from variable "nat_router_hcloud_token" validation near variables.tf:969.
     precondition {
-      condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || var.nat_router_hcloud_token != ""
-      error_message = "When nat_router.enable_redundancy is true, nat_router_hcloud_token must be provided."
+      condition     = !local.validation_nat_router_is_redundant || var.nat_router_hcloud_token != ""
+      error_message = "When nat_router redundancy is enabled (enable_redundancy = true or replicas > 1), nat_router_hcloud_token must be provided."
     }
 
     # Moved from variable "nat_router_subnet_index" validation near variables.tf:1004.
@@ -1141,7 +1141,7 @@ resource "terraform_data" "validation_contract" {
 
     # Moved from variable "enable_placement_groups" validation near variables.tf:3108.
     precondition {
-      condition     = !var.enable_placement_groups || local.validation_module_created_placement_group_count <= 50
+      condition     = (!var.enable_placement_groups && !try(var.nat_router.enable_placement_group, false)) || local.validation_module_created_placement_group_count <= 50
       error_message = "Hetzner projects support at most 50 placement groups. Reduce static nodepool count, split across projects, use autoscaler nodepools for burst capacity, or set enable_placement_groups=false if you accept no placement-group spread for this cluster."
     }
 

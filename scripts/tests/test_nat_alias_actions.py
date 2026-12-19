@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provider-free rendering and fake-API regressions for the two-router handoff.
+"""Provider-free rendering and fake-API regressions for the N-replica NAT handoff.
 
 Run: uv run scripts/tests/test_nat_alias_actions.py
 No live API requests or system configuration changes are made.
@@ -37,11 +37,43 @@ action() {
   printf '{"action":{"id":%s,"status":"%s","error":null}}\n' "$1" "$2"
 }
 case "$url" in
-  *metadata/instance-id) echo 100 ;;
+  *metadata/instance-id)
+    case "$SCENARIO" in
+      bad_metadata_id) echo "not-numeric" ;;
+      *) echo 100 ;;
+    esac
+    ;;
   *servers\?*)
-    echo '{"servers":[{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3"}]}]}'
+    case "$SCENARIO" in
+      three_replicas)
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":[]}]},{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":["10.0.0.1"]}]},{"id":300,"private_net":[{"network":12345,"ip":"10.0.0.4","alias_ips":[]}]}]}'
+        ;;
+      preserve_extra_aliases)
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":["10.0.0.88"]}]},{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":["10.0.0.1","10.0.0.99"]}]}]}'
+        ;;
+      stranded_vip|self_heal_stranded)
+        touch "$TEST_ROOT/cleared"
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":[]}]},{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":[]}]}]}'
+        ;;
+      deleted_peer)
+        touch "$TEST_ROOT/cleared"
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":[]}]}]}'
+        ;;
+      already_owned)
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":["10.0.0.1"]}]},{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":[]}]}]}'
+        ;;
+      list_malformed)
+        echo '{"servers":[{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":null}]}]}'
+        ;;
+      *)
+        echo '{"servers":[{"id":100,"private_net":[{"network":12345,"ip":"10.0.0.2","alias_ips":[]}]},{"id":200,"private_net":[{"network":12345,"ip":"10.0.0.3","alias_ips":["10.0.0.1"]}]}]}'
+        ;;
+    esac
     ;;
   */servers/200/actions/change_alias_ips)
+    if [ "$SCENARIO" = "preserve_extra_aliases" ]; then
+      printf '%s\n' "$*" >> "$TEST_ROOT/payloads.log"
+    fi
     case "$SCENARIO" in
       peer_http_error) exit 22 ;;
       peer_error) action 1 error ;;
@@ -77,17 +109,20 @@ case "$url" in
     esac
     ;;
   */servers/100/actions/change_alias_ips)
+    if [ "$SCENARIO" = "preserve_extra_aliases" ]; then
+      printf '%s\n' "$*" >> "$TEST_ROOT/payloads.log"
+    fi
     # A premature assignment is rejected, as when the VIP is still assigned.
     [ -f "$TEST_ROOT/cleared" ] || exit 22
     case "$SCENARIO" in
       own_http_error) exit 22 ;;
       own_error) action 2 error ;;
-      own_id_max) action 9007199254740991 success ;;
+      own_id_max) touch "$TEST_ROOT/assigned"; action 9007199254740991 success ;;
       own_id_max_running|own_poll_above_max) action 9007199254740991 running ;;
       own_id_above_max) action 9007199254740992 success ;;
       own_id_above_max_running) action 9007199254740992 running ;;
       own_running|own_boundary_*|own_poll_mismatched_id) action 2 running ;;
-      *) action 2 success ;;
+      *) touch "$TEST_ROOT/assigned"; action 2 success ;;
     esac
     ;;
   */actions/9007199254740991)
@@ -108,6 +143,13 @@ case "$url" in
     ;;
   */servers/100)
     case "$SCENARIO" in
+      self_heal_stranded|self_heal_peer_holds)
+        if [ -f "$TEST_ROOT/assigned" ]; then
+          echo '{"server":{"private_net":[{"network":12345,"alias_ips":["10.0.0.1"]}]}}'
+        else
+          echo '{"server":{"private_net":[{"network":12345,"alias_ips":[]}]}}'
+        fi
+        ;;
       readback_http_error) exit 28 ;;
       readback_missing) echo '{"server":{"private_net":[{"network":12345,"alias_ips":[]}]}}' ;;
       readback_wrong_network) echo '{"server":{"private_net":[{"network":54321,"alias_ips":["10.0.0.1"]}]}}' ;;
@@ -154,7 +196,7 @@ class NatAliasActionTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.render_temp.cleanup()
 
-    def run_scenario(self, script, scenario, boundary_time=60):
+    def run_scenario(self, script, scenario, boundary_time=60, args=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             bin_dir = root / "bin"
@@ -196,17 +238,21 @@ class NatAliasActionTests(unittest.TestCase):
                 "COMMAND_LOG": str(log),
                 "TEST_ROOT": str(root),
                 "BOUNDARY_TIME": str(boundary_time),
+                "HCLOUD_ALIAS_LOCK_FILE": str(root / "failover.lock"),
             }
+            script_file = root / "failover.sh"
+            script_file.write_text(executable)
             result = subprocess.run(
-                ["bash"], input=executable, text=True, capture_output=True, env=env, check=False
+                ["bash", str(script_file), *args], text=True, capture_output=True, env=env, check=False
             )
             self.assertNotIn("fake-token-do-not-print", result.stdout + result.stderr)
-            return result, log.read_text().splitlines() if log.exists() else []
+            payloads = (root / "payloads.log").read_text().splitlines() if (root / "payloads.log").exists() else []
+            return result, (log.read_text().splitlines() if log.exists() else []), payloads
 
-    def assert_scenario(self, scenario, success, assignment=True, boundary_time=60):
+    def assert_scenario(self, scenario, success, assignment=True, boundary_time=60, args=()):
         for name, script in self.scripts.items():
             with self.subTest(template=name, scenario=scenario):
-                result, requests = self.run_scenario(script, scenario, boundary_time)
+                result, requests, _ = self.run_scenario(script, scenario, boundary_time, args=args)
                 self.assertEqual(result.returncode == 0, success, result.stderr)
                 self.assertEqual(
                     any("/servers/100/actions/change_alias_ips" in url for url in requests),
@@ -300,8 +346,8 @@ class NatAliasActionTests(unittest.TestCase):
     def test_non_master_does_not_mutate_aliases(self):
         self.assert_scenario("not_master", False, assignment=False)
         for script in self.scripts.values():
-            _, requests = self.run_scenario(script, "not_master")
-            self.assertFalse(any("change_alias_ips" in url for url in requests))
+            _, requests, _ = self.run_scenario(script, "not_master")
+            self.assertEqual(requests, [])
 
     def test_demotion_during_release_stops_assignment(self):
         self.assert_scenario("demoted", False, assignment=False)
@@ -358,6 +404,89 @@ class NatAliasActionTests(unittest.TestCase):
 
     def test_readback_http_failure_is_not_success(self):
         self.assert_scenario("readback_http_error", False)
+
+    def test_three_replica_handoff_clears_only_holder(self):
+        for name, script in self.scripts.items():
+            with self.subTest(template=name):
+                result, requests, _ = self.run_scenario(script, "three_replicas")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("https://api.hetzner.cloud/v1/servers/200/actions/change_alias_ips", requests)
+                self.assertNotIn("https://api.hetzner.cloud/v1/servers/300/actions/change_alias_ips", requests)
+                self.assertIn("https://api.hetzner.cloud/v1/servers/100/actions/change_alias_ips", requests)
+
+    def test_three_replica_templates_render_all_peers_and_selfheal_timer(self):
+        variables = base_render_vars()
+        variables["peer_private_ips"] = ["10.0.0.3", "10.0.0.4"]
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = TerraformScratch(Path(directory), variables)
+            doc = scratch.render_yaml(REPO_ROOT / "templates/nat-router-cloudinit.yaml.tpl")
+            files = {entry["path"]: entry["content"] for entry in doc["write_files"]}
+            self.assertIn("10.0.0.3", files["/etc/keepalived/keepalived.conf.tmpl"])
+            self.assertIn("10.0.0.4", files["/etc/keepalived/keepalived.conf.tmpl"])
+            self.assertIn("--self-heal", files["/etc/systemd/system/hcloud-alias-selfheal.service"])
+            self.assertIn("OnUnitActiveSec=20s", files["/etc/systemd/system/hcloud-alias-selfheal.timer"])
+            reconcile = scratch.render_string(REPO_ROOT / "templates/nat-router-reconcile.sh.tpl")
+            self.assertIn("10.0.0.3", reconcile)
+            self.assertIn("10.0.0.4", reconcile)
+            self.assertIn("systemctl restart wait-for-private-ip.service", reconcile)
+            self.assertIn("hcloud-alias-selfheal.timer", reconcile)
+
+    def test_stranded_vip_and_deleted_peer_converge_without_peer_release(self):
+        for scenario in ("stranded_vip", "deleted_peer"):
+            for name, script in self.scripts.items():
+                with self.subTest(template=name, scenario=scenario):
+                    result, requests, _ = self.run_scenario(script, scenario)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(any("/servers/200/actions/change_alias_ips" in url for url in requests))
+                    self.assertIn("https://api.hetzner.cloud/v1/servers/100/actions/change_alias_ips", requests)
+
+    def test_already_owned_vip_skips_redundant_mutations(self):
+        for name, script in self.scripts.items():
+            with self.subTest(template=name):
+                result, requests, _ = self.run_scenario(script, "already_owned")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any("change_alias_ips" in url for url in requests))
+                self.assertIn("https://api.hetzner.cloud/v1/servers/100", requests)
+
+    def test_preserves_non_vip_aliases_on_peer_and_self(self):
+        for name, script in self.scripts.items():
+            with self.subTest(template=name):
+                result, _, payloads = self.run_scenario(script, "preserve_extra_aliases")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(payloads), 2)
+                self.assertIn('"alias_ips": ["10.0.0.99"]', payloads[0])
+                self.assertIn('"alias_ips": ["10.0.0.1","10.0.0.88"]', payloads[1])
+
+    def test_malformed_server_list_or_metadata_id_aborts_before_mutation(self):
+        for scenario in ("list_malformed", "bad_metadata_id"):
+            self.assert_scenario(scenario, False, assignment=False)
+
+    def test_self_heal_mode_noop_for_standby_and_converged_master_and_heals_drift(self):
+        for name, script in self.scripts.items():
+            with self.subTest(template=name, case="standby"):
+                result, requests, _ = self.run_scenario(script, "not_master", args=("--self-heal",))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(requests, [])
+            with self.subTest(template=name, case="healthy-master"):
+                result, requests, _ = self.run_scenario(script, "success", args=("--self-heal",))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    requests,
+                    [
+                        "http://169.254.169.254/hetzner/v1/metadata/instance-id",
+                        "https://api.hetzner.cloud/v1/servers/100",
+                    ],
+                )
+            with self.subTest(template=name, case="stranded-master"):
+                result, requests, _ = self.run_scenario(script, "self_heal_stranded", args=("--self-heal",))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("https://api.hetzner.cloud/v1/servers/100/actions/change_alias_ips", requests)
+                self.assertFalse(any("/servers/200/actions/change_alias_ips" in url for url in requests))
+            with self.subTest(template=name, case="peer-still-holds"):
+                result, requests, _ = self.run_scenario(script, "self_heal_peer_holds", args=("--self-heal",))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("https://api.hetzner.cloud/v1/servers/200/actions/change_alias_ips", requests)
+                self.assertIn("https://api.hetzner.cloud/v1/servers/100/actions/change_alias_ips", requests)
 
 
 if __name__ == "__main__":

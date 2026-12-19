@@ -110,7 +110,9 @@ write_files:
           nopreempt
           unicast_src_ip ${ my_private_ip }
           unicast_peer {
-            ${ peer_private_ip }
+%{ for peer_ip in peer_private_ips ~}
+            ${ peer_ip }
+%{ endfor ~}
           }
           virtual_ipaddress {
             ${ vip } dev __NAT_PRIVATE_IFACE__
@@ -154,6 +156,8 @@ write_files:
       #!/bin/bash
       set -euo pipefail
 
+      MODE="$${1:-failover}"
+
       # Load environment variables, including HCLOUD_TOKEN
       ENV_FILE="/etc/keepalived/hcloud.env"
       if [ -f "$ENV_FILE" ]
@@ -165,7 +169,6 @@ write_files:
 
       NET_ID="${ network_id }"
       VIP="${ vip }"
-      PEER_IP="${ peer_private_ip }"
       CLUSTER_NAME="${ cluster_name }"
 
       api_request() {
@@ -175,6 +178,17 @@ write_files:
       assert_local_master() {
         ip -o -4 addr show | awk -v vip="$VIP" \
           '{split($4, address, "/"); if (address[1] == vip) found=1} END {exit !found}'
+      }
+
+      server_has_vip() {
+        printf '%s' "$1" | jq -e --arg net_id "$NET_ID" --arg vip "$VIP" \
+          'def ipv4: type == "string"
+            and test("^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$")
+            and (split(".") | all(.[]; tonumber <= 255));
+          .server | select(type == "object") | .private_net | select(type == "array")
+          | select(all(.[]; type == "object" and (.network | type) == "number"
+              and (.alias_ips | type == "array" and all(.[]; ipv4))))
+          | any(.[]; (.network | tostring) == $net_id and any(.alias_ips[]; . == $vip))' >/dev/null 2>&1
       }
 
       # API acceptance is not completion. Do not race the peer's release action.
@@ -207,48 +221,134 @@ write_files:
         return 1
       }
 
+      if ! assert_local_master; then
+        [ "$MODE" = "--self-heal" ] && exit 0
+        exit 1
+      fi
+
+      if command -v flock >/dev/null 2>&1; then
+        LOCK_FILE="$${HCLOUD_ALIAS_LOCK_FILE:-/var/lib/keepalived-hcloud/failover.lock}"
+        LOCK_DIR=$(dirname "$LOCK_FILE")
+        if [ -d "$LOCK_DIR" ] && [ -w "$LOCK_DIR" ]; then
+          exec 9>"$LOCK_FILE"
+          flock -w 60 9 || exit 1
+        fi
+      fi
+
+      if ! assert_local_master; then
+        [ "$MODE" = "--self-heal" ] && exit 0
+        exit 1
+      fi
+
       # Get own hcloud server id by calling metadata service
       MY_ID=$(api_request http://169.254.169.254/hetzner/v1/metadata/instance-id)
 
-      if [ -z "$MY_ID" ]
-      then
-        exit 1
+      case "$MY_ID" in
+        ''|*[!0-9]*) exit 1 ;;
+      esac
+
+      if [ "$MODE" = "--self-heal" ]; then
+        SERVER=$(api_request -H "Authorization: Bearer $HCLOUD_TOKEN" \
+          "https://api.hetzner.cloud/v1/servers/$MY_ID")
+        if server_has_vip "$SERVER"; then
+          exit 0
+        fi
       fi
 
-      # Get peer id by server list filtered by this cluster's NAT routers and provided peer IP
-      PEER_ID=$(api_request -H "Authorization: Bearer $HCLOUD_TOKEN" \
-        "https://api.hetzner.cloud/v1/servers?label_selector=role=nat_router,cluster=$CLUSTER_NAME" | \
-        jq -r --arg peer_ip "$PEER_IP" --arg net_id "$NET_ID" '.servers[] | select(any(.private_net[]; .ip == $peer_ip and (.network | tostring) == $net_id)) | .id' | head -n 1)
+      # Inspect all NAT routers for this cluster and converge VIP ownership on NET_ID
+      SERVERS_JSON=$(api_request -H "Authorization: Bearer $HCLOUD_TOKEN" \
+        "https://api.hetzner.cloud/v1/servers?label_selector=role=nat_router,cluster=$CLUSTER_NAME")
 
-      if [ -z "$PEER_ID" ] || [ "$PEER_ID" = "null" ]
-      then
-        exit 1
+      PEER_RELEASES=$(printf '%s' "$SERVERS_JSON" | jq -er --arg my_id "$MY_ID" --arg net_id "$NET_ID" --arg vip "$VIP" '
+        def ipv4: type == "string"
+          and test("^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$")
+          and (split(".") | all(.[]; tonumber <= 255));
+        .servers | select(type == "array")
+        | select(all(.[]; type == "object"
+            and (.id | type) == "number" and .id > 0 and .id <= 9007199254740991 and (.id | floor) == .id
+            and (.private_net | type) == "array"
+            and all(.private_net[]; type == "object" and (.network | type) == "number"
+              and (.alias_ips | type) == "array" and all(.alias_ips[]; ipv4))))
+        | [ .[]
+            | select((.id | tostring) != $my_id)
+            | .id as $id
+            | .private_net[]
+            | select((.network | tostring) == $net_id and any(.alias_ips[]; . == $vip))
+            | "\($id)\t\([.alias_ips[] | select(. != $vip)] | tojson)"
+          ] | join("\n")
+      ')
+
+      MY_HAS_VIP=$(printf '%s' "$SERVERS_JSON" | jq -r --arg my_id "$MY_ID" --arg net_id "$NET_ID" --arg vip "$VIP" '
+        any(.servers[]; (.id | tostring) == $my_id
+          and any(.private_net[]; (.network | tostring) == $net_id and any(.alias_ips[]; . == $vip)))
+      ')
+
+      OWN_TARGET_ALIASES=$(printf '%s' "$SERVERS_JSON" | jq -er --arg my_id "$MY_ID" --arg net_id "$NET_ID" --arg vip "$VIP" '
+        ([ .servers[]
+           | select((.id | tostring) == $my_id)
+           | .private_net[]
+           | select((.network | tostring) == $net_id)
+           | .alias_ips[]
+         ] + [$vip]) | unique | tojson
+      ')
+
+      # Remove VIP from any peer NAT router currently holding it on this network
+      if [ -n "$PEER_RELEASES" ]; then
+        while IFS=$'\t' read -r PEER_ID PEER_REMAINING_ALIASES; do
+          [ -n "$PEER_ID" ] || continue
+          assert_local_master
+          ACTION=$(api_request -X POST "https://api.hetzner.cloud/v1/servers/$PEER_ID/actions/change_alias_ips" \
+            -H "Authorization: Bearer $HCLOUD_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"network\": $NET_ID, \"alias_ips\": $PEER_REMAINING_ALIASES}")
+          wait_for_action "$ACTION"
+        done <<< "$PEER_RELEASES"
       fi
 
-      # Remove from Peer
-      assert_local_master
-      ACTION=$(api_request -X POST "https://api.hetzner.cloud/v1/servers/$PEER_ID/actions/change_alias_ips" \
-        -H "Authorization: Bearer $HCLOUD_TOKEN" -H "Content-Type: application/json" \
-        -d "{\"network\": $NET_ID, \"alias_ips\": []}")
-      wait_for_action "$ACTION"
-
-      # Assign to Me
-      assert_local_master
-      ACTION=$(api_request -X POST "https://api.hetzner.cloud/v1/servers/$MY_ID/actions/change_alias_ips" \
-        -H "Authorization: Bearer $HCLOUD_TOKEN" -H "Content-Type: application/json" \
-        -d "{\"network\": $NET_ID, \"alias_ips\": [\"$VIP\"]}")
-      wait_for_action "$ACTION"
+      # Assign VIP to Me if not already owned
+      if [ "$MY_HAS_VIP" != "true" ]; then
+        assert_local_master
+        ACTION=$(api_request -X POST "https://api.hetzner.cloud/v1/servers/$MY_ID/actions/change_alias_ips" \
+          -H "Authorization: Bearer $HCLOUD_TOKEN" -H "Content-Type: application/json" \
+          -d "{\"network\": $NET_ID, \"alias_ips\": $OWN_TARGET_ALIASES}")
+        wait_for_action "$ACTION"
+      fi
 
       SERVER=$(api_request -H "Authorization: Bearer $HCLOUD_TOKEN" \
         "https://api.hetzner.cloud/v1/servers/$MY_ID")
-      printf '%s' "$SERVER" | jq -e --arg net_id "$NET_ID" --arg vip "$VIP" \
-        'def ipv4: type == "string"
-          and test("^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$")
-          and (split(".") | all(.[]; tonumber <= 255));
-        .server | select(type == "object") | .private_net | select(type == "array")
-        | select(all(.[]; type == "object" and (.network | type) == "number"
-            and (.alias_ips | type == "array" and all(.[]; ipv4))))
-        | any(.[]; (.network | tostring) == $net_id and any(.alias_ips[]; . == $vip))' >/dev/null 2>&1
+      server_has_vip "$SERVER"
+
+  - path: /etc/systemd/system/hcloud-alias-selfheal.service
+    content: |
+      [Unit]
+      Description=Reconcile Hetzner Cloud NAT VIP alias IP when VRRP master
+      After=network-online.target keepalived.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      User=keepalived_script
+      Group=keepalived_script
+      StateDirectory=keepalived-hcloud
+      StateDirectoryMode=0700
+      NoNewPrivileges=yes
+      PrivateTmp=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      ExecStart=/usr/local/bin/hcloud-alias-failover.sh --self-heal
+  - path: /etc/systemd/system/hcloud-alias-selfheal.timer
+    content: |
+      [Unit]
+      Description=Periodically verify Hetzner Cloud NAT VIP alias IP ownership
+
+      [Timer]
+      OnBootSec=15s
+      OnUnitActiveSec=20s
+      AccuracySec=1s
+      RandomizedDelaySec=2s
+      Unit=hcloud-alias-selfheal.service
+
+      [Install]
+      WantedBy=timers.target
 
   - path: /etc/keepalived/hcloud.env
     owner: keepalived_script:keepalived_script
@@ -292,6 +392,10 @@ runcmd:
   - [systemctl, 'restart', 'sshd']
   - [systemctl, 'restart', 'networking']
 %{ if enable_redundancy ~}
+  - [install, '-d', '-o', 'keepalived_script', '-g', 'keepalived_script', '-m', '0700', '/var/lib/keepalived-hcloud']
+  - [systemctl, 'daemon-reload']
+  - [systemctl, 'enable', 'wait-for-private-ip.service']
   - [systemctl, 'enable', 'keepalived']
   - [systemctl, 'restart', 'keepalived']
+  - [systemctl, 'enable', '--now', 'hcloud-alias-selfheal.timer']
 %{ endif ~}

@@ -631,22 +631,51 @@ variable "kubernetes_api_port" {
 
 
 variable "nat_router" {
-  description = "Do you want to pipe all egress through a single nat router which is to be constructed? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
+  description = "Do you want to pipe all egress through a managed NAT router tier (1 to 3 replicas)? Note: Requires enable_control_plane_load_balancer=true unless node_transport_mode=\"tailscale\" provides the API/kubeconfig path through the tailnet. Automatically forwards kubernetes_api_port to the control plane LB when control_plane_load_balancer_enable_public_network=false. extra_runcmd commands run as root after NAT router cloud-init completes and rerun when the command list changes."
   nullable    = true
   default     = null
   type = object({
-    server_type       = string
-    location          = string
-    labels            = optional(map(string), {})
-    enable_sudo       = optional(bool, false)
-    enable_redundancy = optional(bool, false)
-    standby_location  = optional(string, "")
-    extra_runcmd      = optional(list(string), [])
+    server_type            = string
+    location               = string
+    labels                 = optional(map(string), {})
+    enable_sudo            = optional(bool, false)
+    enable_redundancy      = optional(bool, false)
+    standby_location       = optional(string, "")
+    replicas               = optional(number, null)
+    locations              = optional(list(string), [])
+    enable_placement_group = optional(bool, false)
+    extra_runcmd           = optional(list(string), [])
   })
 
   validation {
-    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || try(var.nat_router.standby_location, "") != ""
-    error_message = "When nat_router.enable_redundancy is true, standby_location must be provided."
+    condition     = var.nat_router == null || var.nat_router.replicas == null || (floor(var.nat_router.replicas) == var.nat_router.replicas && var.nat_router.replicas >= 1 && var.nat_router.replicas <= 3)
+    error_message = "nat_router.replicas must be an integer between 1 and 3."
+  }
+
+  validation {
+    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || var.nat_router.replicas == null || var.nat_router.replicas >= 2
+    error_message = "nat_router.enable_redundancy = true cannot be combined with nat_router.replicas = 1."
+  }
+
+  validation {
+    condition     = var.nat_router == null || !try(var.nat_router.enable_redundancy, false) || length(try(var.nat_router.locations, [])) > 0 || try(var.nat_router.standby_location, "") != ""
+    error_message = "When nat_router.enable_redundancy is true, standby_location (or nat_router.locations) must be provided."
+  }
+
+  validation {
+    condition = (
+      var.nat_router == null ||
+      length(try(var.nat_router.locations, [])) == 0 ||
+      (
+        length(var.nat_router.locations) == (
+          var.nat_router.replicas != null
+          ? var.nat_router.replicas
+          : (try(var.nat_router.enable_redundancy, false) ? 2 : 1)
+        ) &&
+        alltrue([for loc in var.nat_router.locations : trimspace(loc) != ""])
+      )
+    )
+    error_message = "When nat_router.locations is non-empty, it must contain non-empty Hetzner location names matching the effective NAT router replica count."
   }
 
 }
@@ -659,7 +688,7 @@ variable "use_private_nat_router_bastion" {
 }
 
 variable "nat_router_hcloud_token" {
-  description = "API Token used by the nat-router to change ip assignment when nat_router.enable_redundancy is true."
+  description = "API Token used by the nat-router to change ip assignment when nat_router redundancy is enabled (enable_redundancy = true or replicas > 1)."
   type        = string
   default     = ""
   sensitive   = true
